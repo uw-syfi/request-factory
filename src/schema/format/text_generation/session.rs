@@ -18,7 +18,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::schema::tag::{RequestPriority, RequestSlo, RequestSpeculative};
+use crate::schema::tag::{RequestDependency, RequestPriority, RequestSlo, RequestSpeculative};
 use crate::schema::{InputFileSchema, TraceTag};
 
 /// Schema name recorded in the manifest and named on the command line. Consumers
@@ -125,10 +125,12 @@ pub fn load(path: &str, declaration: &InputFileSchema) -> Result<SessionPlans> {
     let reads_slo = declaration.carries(TraceTag::Slo);
     let reads_priority = declaration.carries(TraceTag::Priority);
     let reads_speculative = declaration.carries(TraceTag::Speculative);
+    let reads_dependency = declaration.carries(TraceTag::Dependency);
     let mut rows: Vec<ExecutionRow> = Vec::new();
     let mut slos: Vec<RequestSlo> = Vec::new();
     let mut priority: Vec<RequestPriority> = Vec::new();
     let mut speculative: Vec<RequestSpeculative> = Vec::new();
+    let mut dependency: Vec<RequestDependency> = Vec::new();
     for (index, record) in reader.records().enumerate() {
         let line = index + 2; // the header occupies line 1
         let record = record.with_context(|| format!("{path}: failed to read line {line}"))?;
@@ -167,11 +169,30 @@ pub fn load(path: &str, declaration: &InputFileSchema) -> Result<SessionPlans> {
             RequestSpeculative::default()
         };
         speculative.push(declared);
+        let declared = if reads_dependency {
+            let declared: RequestDependency = record
+                .deserialize(Some(&headers))
+                .context("failed to parse a session-execution-v2 row")?;
+            let row = rows.last().expect("pushed above");
+            declared.validate(
+                &format!("{path} line {line}"),
+                row.round_idx,
+                &row.request_id,
+            )?;
+            declared
+        } else {
+            RequestDependency::default()
+        };
+        dependency.push(declared);
     }
     validate(&rows).with_context(|| format!("{path} is not a canonical {SCHEMA_NAME} trace"))?;
     let mut sessions: SessionPlans = Vec::new();
-    for (((row, slo), priority), speculative) in
-        rows.into_iter().zip(slos).zip(priority).zip(speculative)
+    for ((((row, slo), priority), speculative), dependency) in rows
+        .into_iter()
+        .zip(slos)
+        .zip(priority)
+        .zip(speculative)
+        .zip(dependency)
     {
         let round = SessionRound {
             request_id: row.request_id,
@@ -185,6 +206,7 @@ pub fn load(path: &str, declaration: &InputFileSchema) -> Result<SessionPlans> {
             slo,
             priority,
             speculative,
+            dependency,
         };
         match sessions.last_mut() {
             Some((session_id, rounds)) if *session_id == round.session_id => rounds.push(round),
@@ -208,6 +230,8 @@ pub struct SessionRound {
     pub slo: RequestSlo,
     pub priority: RequestPriority,
     pub speculative: RequestSpeculative,
+    /// Cross-session edges of the `dependency` tag; empty when undeclared.
+    pub dependency: RequestDependency,
 }
 
 /// Sessions in file/replay order, each containing rounds in round order.
@@ -472,6 +496,49 @@ mod tests {
             sessions[0].1[0].speculative.accept_rate,
             Some(crate::schema::AcceptanceProfile::Uniform(0.75))
         );
+    }
+
+    #[test]
+    fn loader_reads_declared_dependency_edges() {
+        let path = std::env::temp_dir().join(format!(
+            "req_frontend_session_dependency_{}.csv",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "request_id,session_id,round_idx,arrival_time_ms,prefix_len,input_len,output_len,tool_wait_after_ms,spawned_by,spawn_wait_ms,depends_on\n\
+             session_a_round_000000,a,0,0.000000,0,16,4,0.000000,,,\n\
+             session_a_round_000001,a,1,0.000000,20,8,4,0.000000,,,session_b_round_000000\n\
+             session_b_round_000000,b,0,0.000000,0,16,4,0.000000,session_a_round_000000,2.5,\n",
+        )
+        .unwrap();
+        let schema = InputFileSchema::new(
+            crate::schema::InputFileFormat::TextGenerationSessionExecutionV2,
+            vec![TraceTag::Dependency],
+        )
+        .unwrap();
+        let sessions = load(path.to_str().unwrap(), &schema).unwrap();
+        std::fs::remove_file(path).ok();
+
+        let a1 = &sessions[0].1[1].dependency;
+        assert_eq!(
+            a1.depends_on_ids().collect::<Vec<_>>(),
+            ["session_b_round_000000"]
+        );
+        let b0 = &sessions[1].1[0].dependency;
+        assert_eq!(b0.spawn_parent(), Some("session_a_round_000000"));
+        assert_eq!(b0.spawn_wait_ms_or_zero(), 2.5);
+        assert!(sessions[0].1[0].dependency.is_empty());
+    }
+
+    #[test]
+    fn the_dependency_tag_needs_session_rounds() {
+        let error = InputFileSchema::new(
+            crate::schema::InputFileFormat::TextGenerationIndependent,
+            vec![TraceTag::Dependency],
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("session topology"), "{error}");
     }
 
     #[test]

@@ -578,7 +578,8 @@ Selecting a format or tag this client cannot execute is refused by name rather
 than half-attempted: a media format (no prompt builder exists yet, so replaying one
 would mean inventing content the trace never described), the `speculative` tag
 (an acceptance rate is a simulation input; against a real server it is measured,
-not imposed), and the `session` tag on an independent format (multi-round replay
+not imposed), the `dependency` tag (cross-session spawn/join edges; this client
+has no release gate for them yet), and the `session` tag on an independent format (multi-round replay
 uses the canonical text session format). The taxonomy is shared with a simulator that has more of it
 implemented, so parsing a declaration is not a promise that a replay can carry
 it out.

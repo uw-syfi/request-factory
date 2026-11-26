@@ -393,7 +393,13 @@ slo         → ttft_slo_ms, tpot_slo_ms, e2e_slo_ms
 priority    → priority
 session     → native independent layout 的 session-related columns
 speculative → accept_rate
+dependency  → spawned_by, spawn_wait_ms, depends_on（仅 session-execution-v2）
 ```
+
+`dependency` 声明 agentic trace 中 session 之间的因果边：带 `spawned_by` 的 session
+首轮在该 request 完成 `spawn_wait_ms` 之后释放；`depends_on` 以 `;` 分隔列出本轮释放
+前必须全部完成的 request。逐行检查在 `schema/tag/dependency.rs`；跨行检查（id 存在、
+无环）需要整个文件，由 consumer 负责。
 
 `accept_rate` 保留原有 scalar 写法，用于 geometric acceptance chain。同一个 CSV
 单元格也可以写成带引号的 JSON 数组，每个 draft position 对应一个条件概率；这样无需

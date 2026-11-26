@@ -26,6 +26,13 @@ impl InputFileSchema {
                     input_file_format.name(),
                 );
             }
+            if tag == TraceTag::Dependency && !input_file_format.has_session_topology() {
+                bail!(
+                    "input file tag \"dependency\" links session rounds, but input file format {:?} \
+                     has no session topology",
+                    input_file_format.name(),
+                );
+            }
             if unique_tags.contains(&tag) {
                 bail!("input file tags list {:?} more than once", tag.name());
             }

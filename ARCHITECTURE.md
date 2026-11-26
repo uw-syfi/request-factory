@@ -441,7 +441,15 @@ slo         → ttft_slo_ms, tpot_slo_ms, e2e_slo_ms
 priority    → priority
 session     → session-related columns for the native independent layout
 speculative → accept_rate
+dependency  → spawned_by, spawn_wait_ms, depends_on (session-execution-v2 only)
 ```
+
+`dependency` declares causal edges between sessions of an agentic trace: a
+session head `spawned_by` another request starts `spawn_wait_ms` after that
+request completes, and `depends_on` lists `;`-separated requests that must all
+complete before a round is released. Per-row checks live in
+`schema/tag/dependency.rs`; the cross-row checks (ids exist, no cycle) need the
+whole file and belong to the consumer.
 
 `accept_rate` keeps its original scalar form for a geometric acceptance chain.
 The same CSV cell may instead contain a quoted JSON array with one conditional

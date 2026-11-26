@@ -69,6 +69,12 @@ fn reject_unsupported_replay(input_file_schema: &InputFileSchema) -> Result<()> 
              measures the real server's acceptance rate and cannot impose one"
         );
     }
+    if input_file_schema.carries(TraceTag::Dependency) {
+        bail!(
+            "the dependency tag declares cross-session spawn/join edges; this HTTP client replays \
+             each session on its own and does not implement them yet"
+        );
+    }
     Ok(())
 }
 
@@ -411,6 +417,7 @@ mod tests {
             slo: Default::default(),
             priority: Default::default(),
             speculative: Default::default(),
+            dependency: Default::default(),
         }
     }
 
@@ -529,6 +536,7 @@ mod tests {
             slo: Default::default(),
             priority: Default::default(),
             speculative: Default::default(),
+            dependency: Default::default(),
         };
         let sessions: SessionPlans = vec![("session".to_string(), vec![step])];
 
