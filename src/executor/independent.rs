@@ -7,6 +7,7 @@ use crate::executor::{CommonState, TextGenerationState};
 use crate::record::StepLog;
 use crate::release::ArrivalMode;
 use crate::schema::format::text_generation::independent::IndependentRequest;
+use crate::steady::token_arrivals;
 use crate::timeline::{RequestTimeline, TimelineSink};
 use crate::tokens::TokenProvider;
 
@@ -55,6 +56,7 @@ pub(crate) async fn run_independent_request(
             .run_step(request_id, prompt, request.output_len)
             .await
     };
+    let arrivals = token_arrivals(state.common.policy.reports_steady_state, &result.timeline);
     if let Some(sink) = &timeline_sink {
         sink.offer(RequestTimeline {
             request_id: result.outcome.request_id.clone(),
@@ -62,7 +64,8 @@ pub(crate) async fn run_independent_request(
         });
     }
     let log =
-        StepLog::independent_request(&request, prompt_len, arrival_release_lag_ms, result.outcome);
+        StepLog::independent_request(&request, prompt_len, arrival_release_lag_ms, result.outcome)
+            .with_token_arrivals(arrivals);
     let success = log.outcome.is_success();
     let output_tokens = log.outcome.output_len_actual;
     let _ = log_tx.send(log).await;

@@ -292,7 +292,11 @@ def _build_common_run_arguments(
         },
         "replay",
     )
-    _reject_unknown(measurement, {"timeline", "request_log", "slo"}, "measurement")
+    _reject_unknown(
+        measurement,
+        {"timeline", "request_log", "slo", "steady_state"},
+        "measurement",
+    )
 
     tags = input_config.get("tags", [])
     if not isinstance(tags, list) or not all(
@@ -319,6 +323,25 @@ def _build_common_run_arguments(
         threshold = _optional_number(slo, metric_name, "measurement.slo", positive=True)
         if threshold is not None:
             slo_parts.append(f"{metric_name}={threshold}")
+
+    steady_state = measurement.get("steady_state", {})
+    if not isinstance(steady_state, dict):
+        raise ConfigError("measurement.steady_state must be a mapping")
+    _reject_unknown(steady_state, {"warmup_rounds"}, "measurement.steady_state")
+    warmup_rounds = _optional_integer(
+        steady_state, "warmup_rounds", "measurement.steady_state", 0
+    )
+    assert warmup_rounds is not None
+    if warmup_rounds < 0:
+        raise ConfigError("measurement.steady_state.warmup_rounds must not be negative")
+    if warmup_rounds and (
+        replay.get("arrival_mode", "trace-timed") != "saturated"
+        or replay.get("max_concurrency") is None
+    ):
+        raise ConfigError(
+            "measurement.steady_state.warmup_rounds requires replay.arrival_mode: "
+            "saturated and replay.max_concurrency"
+        )
 
     trace = _resolve_path(_required_string(input_config, "trace", "input"), config_path)
     input_format = _required_string(input_config, "format", "input")
@@ -437,6 +460,8 @@ def _build_common_run_arguments(
         arguments.append("--skip-when-reaching-limit")
     if _optional_bool(replay, "dry_run", "replay", False):
         arguments.append("--dry-run")
+    if warmup_rounds:
+        arguments.extend(["--steady-state-warmup-rounds", str(warmup_rounds)])
     if slo_parts:
         arguments.extend(["--slo", ",".join(slo_parts)])
     return arguments

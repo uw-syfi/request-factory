@@ -4,6 +4,7 @@ use crate::schema::format::text_generation::independent::IndependentRequest;
 use crate::schema::format::text_generation::session::SessionRound;
 use crate::schema::{Modality, OutputSpec, RequestPriority, RequestSlo, RequestSpec};
 use crate::slo::SloMeasurement;
+use crate::steady::TokenArrival;
 use crate::util::prefix_hit_rate;
 
 const STEP_LOG_SCHEMA_VERSION: u32 = 15;
@@ -18,6 +19,12 @@ pub(crate) struct StepLog {
     schema_version: u32,
     pub(crate) source: SourceRecord,
     pub(crate) outcome: GenerationOutcome,
+    /// When this step's tokens arrived, for the steady-state fold. Never
+    /// serialized: the per-event record is the timeline file, and this is the
+    /// same data on its way to one number. Empty unless the run has a steady
+    /// state to report.
+    #[serde(skip)]
+    pub(crate) token_arrivals: Vec<TokenArrival>,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,6 +246,7 @@ impl StepLog {
                 priority: step.priority.into(),
             }),
             outcome,
+            token_arrivals: Vec::new(),
         }
     }
 
@@ -261,6 +269,7 @@ impl StepLog {
                 priority: request.priority.into(),
             }),
             outcome,
+            token_arrivals: Vec::new(),
         }
     }
 
@@ -288,11 +297,28 @@ impl StepLog {
                 slo: DeclaredSlo::default(),
             }),
             outcome,
+            token_arrivals: Vec::new(),
         }
     }
 }
 
 impl StepLog {
+    /// Attach the token arrivals of this step's stream.
+    pub(crate) fn with_token_arrivals(mut self, arrivals: Vec<TokenArrival>) -> Self {
+        self.token_arrivals = arrivals;
+        self
+    }
+
+    /// The top-level workload unit this step belongs to: the thing that holds a
+    /// concurrency slot.
+    pub(crate) fn unit_id(&self) -> &str {
+        match &self.source {
+            SourceRecord::SessionRound(source) => &source.session_id,
+            SourceRecord::IndependentRequest(source) => &source.id,
+            SourceRecord::MultimodalRequest(source) => &source.id,
+        }
+    }
+
     /// This step as an SLO sees it.
     ///
     /// On [`StepLog`] rather than on the outcome, because a step's own declared
@@ -333,6 +359,16 @@ impl StepLog {
 impl GenerationOutcome {
     pub(crate) fn is_success(&self) -> bool {
         self.status == "SUCCESS"
+    }
+
+    /// Time from the first token event to the last, and the tokens delivered in
+    /// it. [`Self::token_delivery_tpot_ms`] is their quotient.
+    pub(crate) fn token_delivery(&self) -> Option<(f64, usize)> {
+        let tokens = self
+            .output_len_actual
+            .checked_sub(self.first_token_event_tokens)?;
+        self.token_delivery_tpot_ms
+            .map(|tpot_ms| (tpot_ms * tokens as f64, tokens))
     }
 
     pub(crate) fn is_context_overflow(&self) -> bool {

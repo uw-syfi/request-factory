@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,54 @@ def test_run_config_exposes_profiled_workers_and_process_shards(tmp_path: Path) 
     assert specification.processes == 4
     arguments = list(specification.arguments)
     assert arguments[arguments.index("--runtime-worker-threads") + 1] == "6"
+
+
+def test_steady_state_warmup_is_lowered_and_needs_a_held_concurrency(
+    tmp_path: Path,
+) -> None:
+    config_text = minimal_run_yaml().replace(
+        "  timeline: false\n",
+        "  timeline: true\n  steady_state:\n    warmup_rounds: 2\n",
+    )
+    specification = load_task_config("run", write_config(tmp_path, config_text))
+    arguments = list(specification.arguments)
+    assert arguments[arguments.index("--steady-state-warmup-rounds") + 1] == "2"
+
+    for removed in ("  arrival_mode: saturated\n", "  max_concurrency: 4\n"):
+        with pytest.raises(ConfigError, match="warmup_rounds requires"):
+            load_task_config(
+                "run", write_config(tmp_path, config_text.replace(removed, ""))
+            )
+    negative = config_text.replace("warmup_rounds: 2", "warmup_rounds: -1")
+    with pytest.raises(ConfigError, match="must not be negative"):
+        load_task_config("run", write_config(tmp_path, negative))
+
+
+def test_run_panel_shows_the_steady_state_beside_the_whole_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = {
+        "workload": {"kind": "sessions", "sessions": 9, "rounds": 40},
+        "replay": {"common": {"output_token_throughput_per_s": 700.0}},
+        "steady_state": {
+            "concurrency": 4,
+            "steps": 21,
+            "output_token_throughput_per_s": 1000.0,
+            "ttft_ms_avg": 90.0,
+            "tpot_ms_token_weighted": 4.0,
+        },
+    }
+    specification = load_task_config("run", write_config(tmp_path, minimal_run_yaml()))
+    specification.output_directory.mkdir()
+    assert specification.result_file is not None
+    specification.result_file.write_text(json.dumps(report))
+
+    ui.render_result(specification)
+
+    panel = capsys.readouterr().out
+    assert "700.00 output tokens/s" in panel
+    assert "1000.00 output tokens/s" in panel
+    assert "21 steps at concurrency 4" in panel
 
 
 def test_process_shards_require_saturated_arrivals(tmp_path: Path) -> None:

@@ -190,6 +190,13 @@ pub struct Args {
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub timeline: bool,
 
+    /// Rounds each opening session runs before the steady-state window starts.
+    ///
+    /// A saturated run with a concurrency cap opens with that many simultaneous
+    /// cold prompts. Zero keeps them in the window.
+    #[arg(long, default_value_t = 0)]
+    pub steady_state_warmup_rounds: usize,
+
     /// Where the per-event timeline is written.
     #[arg(long, default_value = "session_runner_timeline.parquet")]
     pub timeline_path: String,

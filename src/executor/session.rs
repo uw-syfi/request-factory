@@ -7,6 +7,7 @@ use crate::executor::TextGenerationState;
 use crate::record::StepLog;
 use crate::release::ArrivalMode;
 use crate::schema::format::text_generation::session::SessionRound;
+use crate::steady::token_arrivals;
 use crate::timeline::{RequestTimeline, TimelineSink};
 use crate::tokens::{PromptBuild, PromptBuilder, TokenProvider};
 
@@ -70,6 +71,7 @@ pub(crate) async fn run_session(
             output_ids,
             timeline,
         } = result;
+        let arrivals = token_arrivals(state.common.policy.reports_steady_state, &timeline);
         if let Some(sink) = &timeline_sink {
             sink.offer(RequestTimeline {
                 request_id: outcome.request_id.clone(),
@@ -83,7 +85,8 @@ pub(crate) async fn run_session(
             derived_append_len,
             prefix_shortfall_len,
             outcome,
-        );
+        )
+        .with_token_arrivals(arrivals);
         let success = log.outcome.is_success();
         let output_tokens = log.outcome.output_len_actual;
         let _ = log_tx.send(log).await;

@@ -6,6 +6,9 @@ use tokio::sync::mpsc;
 
 use crate::record::{GenerationOutcome, SessionRoundSource, SourceRecord, StepLog};
 use crate::slo::SloSummary;
+use crate::steady::{
+    token_weighted_tpot_ms, SteadyStateConfig, SteadyStateFold, SteadyStateSummary,
+};
 use crate::timeline::TimelineSummary;
 use crate::util::ratio;
 use crate::workload::ReplayWorkload;
@@ -71,6 +74,9 @@ pub(crate) struct CommonReplaySummary {
     tpot_ms_p50: Option<f64>,
     tpot_ms_p90: Option<f64>,
     tpot_ms_max: Option<f64>,
+    /// Total delivery time over total tokens delivered: the average weighted by
+    /// answer length, where `tpot_ms_avg` weighs every request the same.
+    tpot_ms_token_weighted: Option<f64>,
     completion_amortized_tpot_measured_steps: usize,
     completion_amortized_tpot_ms_avg: Option<f64>,
     completion_amortized_tpot_ms_p50: Option<f64>,
@@ -88,6 +94,7 @@ struct ReplayMeasurements {
     total_durations_ms: Vec<f64>,
     ttfts_ms: Vec<f64>,
     tpots_ms: Vec<f64>,
+    token_deliveries: Vec<(f64, usize)>,
     completion_amortized_tpots_ms: Vec<f64>,
     first_outputs_ms: Vec<f64>,
     real_time_factors: Vec<f64>,
@@ -258,6 +265,9 @@ impl CommonReplaySummary {
             self.tpot_ms_max = measurements.tpots_ms.last().copied();
         }
 
+        self.tpot_ms_token_weighted =
+            token_weighted_tpot_ms(measurements.token_deliveries.iter().copied());
+
         if !measurements.completion_amortized_tpots_ms.is_empty() {
             measurements
                 .completion_amortized_tpots_ms
@@ -335,6 +345,7 @@ impl ReplayMeasurements {
         if let Some(tpot_ms) = outcome.token_delivery_tpot_ms {
             self.tpots_ms.push(tpot_ms);
         }
+        self.token_deliveries.extend(outcome.token_delivery());
         if let Some(ttft_ms) = outcome.first_token_ms.or(outcome.first_token_id_ms) {
             if outcome.output_len_actual > 1 && outcome.total_duration_ms >= ttft_ms {
                 self.completion_amortized_tpots_ms.push(
@@ -387,6 +398,9 @@ impl PrefixCacheSummary {
 pub struct RunSummary {
     pub(crate) workload: WorkloadSummary,
     pub(crate) replay: ReplaySummary,
+    /// The run's middle, where every concurrency slot was loaded. Null when the
+    /// run had no such middle, or no concurrency cap to define one.
+    pub(crate) steady_state: Option<SteadyStateSummary>,
     pub(crate) client_runtime: ClientRuntimeSummary,
     /// What the per-event timeline recorded, including what it had to drop.
     pub(crate) timeline: TimelineSummary,
@@ -482,10 +496,12 @@ impl RunSummary {
 
 /// What draining the log stream produced.
 ///
-/// Two folds over one pass: the replay statistics every run reports, and the
-/// SLO attainment a run reports only when it was given an objective.
+/// Folds over one pass: the replay statistics every run reports, the steady
+/// state a capped saturated run reports, and the SLO attainment a run reports
+/// only when it was given an objective.
 pub(crate) struct LogFold {
     pub(crate) replay: ReplaySummary,
+    pub(crate) steady_state: Option<SteadyStateSummary>,
     pub(crate) slo: Option<SloSummary>,
 }
 
@@ -510,16 +526,21 @@ pub(crate) fn write_logs(
     mut rx: mpsc::Receiver<StepLog>,
     mut summary: ReplaySummary,
     mut slo: Option<SloSummary>,
+    steady_state: Option<SteadyStateConfig>,
 ) -> LogFold {
     let mut writer = persist_records.then(|| {
         let file = File::create(&path).expect("failed to create log file");
         std::io::BufWriter::with_capacity(1024 * 1024, file)
     });
     let mut measurements = ReplayMeasurements::default();
+    let mut steady_state = steady_state.map(SteadyStateFold::new);
 
     while let Some(record) = rx.blocking_recv() {
         summary.add(&record);
         measurements.add(&record.outcome);
+        if let Some(steady_state) = steady_state.as_mut() {
+            steady_state.add(&record);
+        }
         if let Some(slo) = slo.as_mut() {
             slo.add(&record.slo_measurement());
         }
@@ -537,8 +558,14 @@ pub(crate) fn write_logs(
     if let Some(slo) = slo.as_ref() {
         eprintln!("{}", slo.describe());
     }
+    let steady_state = steady_state.and_then(|fold| {
+        fold.finalize()
+            .map_err(|reason| eprintln!("steady state | none: {reason}"))
+            .ok()
+    });
     LogFold {
         replay: summary,
+        steady_state,
         slo,
     }
 }
@@ -567,7 +594,7 @@ fn log_server_prefix_hit_rate_summary(summary: &ReplaySummary) {
     }
 }
 
-fn percentile_sorted(values: &[f64], q: f64) -> f64 {
+pub(crate) fn percentile_sorted(values: &[f64], q: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
@@ -685,6 +712,11 @@ mod tests {
         assert_close(summary.tpot_ms_p50, 41.66666666666667);
         assert_close(summary.tpot_ms_p90, 48.333333333333336);
         assert_close(summary.tpot_ms_max, 50.0);
+        // The six-token answer at 50 ms outweighs the four-token one at 33.
+        assert_close(
+            summary.tpot_ms_token_weighted,
+            (100.0 / 3.0 * 4.0 + 50.0 * 6.0) / 10.0,
+        );
 
         let json = serde_json::to_value(&summary).unwrap();
         assert_eq!(json["run_duration_ms"], 5_000.0);

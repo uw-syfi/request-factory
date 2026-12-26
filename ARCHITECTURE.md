@@ -478,6 +478,7 @@ After every workload task and writer finishes, the runner constructs:
 RunSummary {
     workload,
     replay,
+    steady_state,
     client_runtime,
     timeline,
     slo,
@@ -542,6 +543,7 @@ execution policy.
 | `record.rs` | per-step source-plus-outcome JSONL contract |
 | `timeline.rs` | optional per-event recording |
 | `summary.rs` | replay, runtime, timeline, and run-level aggregation |
+| `steady.rs` | the window of a capped saturated run in which every slot was loaded, and what was measured in it |
 | `slo.rs` | optional declared-versus-measured SLO evaluation |
 
 The shortest useful mental model is:

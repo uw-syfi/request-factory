@@ -23,6 +23,7 @@ use crate::release::ArrivalMode;
 use crate::schema::{InputFileFormat, InputFileSchema, TraceTag};
 use crate::slo::SloSummary;
 use crate::slo_source;
+use crate::steady::SteadyStateConfig;
 use crate::summary::{
     write_logs, write_summary_if_requested, ClientRuntimeSummary, ReplaySummary, RunSummary,
 };
@@ -134,6 +135,7 @@ pub async fn run_once_reusing(args: Args, corpus: &mut CorpusCache) -> Result<Ru
         let summary = RunSummary {
             workload: workload_summary,
             replay: replay_summary,
+            steady_state: None,
             client_runtime: client_runtime_summary(0),
             timeline: TimelineSummary::default(),
             // A dry run sends nothing, so it measures nothing: reporting the
@@ -250,8 +252,16 @@ pub async fn run_once_reusing(args: Args, corpus: &mut CorpusCache) -> Result<Ru
     let (log_tx, log_rx) = mpsc::channel::<StepLog>(100_000);
     let log_path = args.log_path.clone();
     let request_log = args.request_log;
+    let steady_state = SteadyStateConfig::from_args(&args);
     let log_task = tokio::task::spawn_blocking(move || {
-        write_logs(log_path, request_log, log_rx, replay_summary, slo_summary)
+        write_logs(
+            log_path,
+            request_log,
+            log_rx,
+            replay_summary,
+            slo_summary,
+            steady_state,
+        )
     });
     let status_handle = tokio::spawn(status_task(
         state.common.stats.clone(),
@@ -329,6 +339,7 @@ pub async fn run_once_reusing(args: Args, corpus: &mut CorpusCache) -> Result<Ru
     let summary = RunSummary {
         workload: workload_summary,
         replay: folded.replay,
+        steady_state: folded.steady_state,
         client_runtime: client_runtime_summary(runtime_global_queue_depth_peak),
         timeline: timeline_summary,
         slo: folded.slo,
@@ -399,8 +410,16 @@ async fn run_multimodal(
     let (log_tx, log_rx) = mpsc::channel::<StepLog>(100_000);
     let log_path = args.log_path.clone();
     let request_log = args.request_log;
+    let steady_state = SteadyStateConfig::from_args(args);
     let log_task = tokio::task::spawn_blocking(move || {
-        write_logs(log_path, request_log, log_rx, replay_summary, slo_summary)
+        write_logs(
+            log_path,
+            request_log,
+            log_rx,
+            replay_summary,
+            slo_summary,
+            steady_state,
+        )
     });
     let status_handle = tokio::spawn(status_task(
         state.common.stats.clone(),
@@ -443,6 +462,7 @@ async fn run_multimodal(
     let summary = RunSummary {
         workload: workload_summary,
         replay: folded.replay,
+        steady_state: folded.steady_state,
         client_runtime: client_runtime_summary(
             state.common.stats.runtime_global_queue_depth_peak(),
         ),
@@ -476,6 +496,12 @@ fn validate(args: &Args) -> Result<()> {
         return Err(anyhow!(
             "--rate rescales the trace's arrival timeline, which --arrival-mode saturated \
              discards. Drop one of them; to bound a saturated run, use --max-concurrency."
+        ));
+    }
+    if args.steady_state_warmup_rounds > 0 && SteadyStateConfig::from_args(args).is_none() {
+        return Err(anyhow!(
+            "--steady-state-warmup-rounds needs --arrival-mode saturated and --max-concurrency: \
+             without both there is no concurrency to be steady at"
         ));
     }
     if args.skip_when_reaching_limit && args.max_model_len.is_none() {

@@ -45,6 +45,8 @@ mod slo;
 #[cfg(feature = "runtime")]
 mod slo_source;
 #[cfg(feature = "runtime")]
+mod steady;
+#[cfg(feature = "runtime")]
 mod summary;
 #[cfg(feature = "runtime")]
 mod synthetic;

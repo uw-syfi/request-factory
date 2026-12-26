@@ -148,6 +148,16 @@ def _render_run(specification: LaunchSpec) -> None:
         f"p90 {_format_number(common.get('tpot_ms_p90'))} ms  |  "
         f"max {_format_number(common.get('tpot_ms_max'))} ms",
     )
+    steady_state = report.get("steady_state")
+    if isinstance(steady_state, dict):
+        row(
+            "steady state",
+            f"{_format_number(steady_state.get('output_token_throughput_per_s'))} output tokens/s"
+            f"  |  TTFT avg {_format_number(steady_state.get('ttft_ms_avg'))} ms"
+            f"  |  TPOT {_format_number(steady_state.get('tpot_ms_token_weighted'))} ms/token"
+            f"  |  {steady_state.get('steps', 'n/a')} steps at concurrency "
+            f"{steady_state.get('concurrency', 'n/a')}",
+        )
     prefix_cache = replay.get("prefix_cache") if isinstance(replay, dict) else None
     if isinstance(prefix_cache, dict):
         row(

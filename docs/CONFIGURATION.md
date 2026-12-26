@@ -73,9 +73,32 @@ See the support matrix in the [README](../README.md#serverdialect-which-vocabula
 | `replay.context.on_limit` | `send` | `send` anyway or `skip` while reserving one context token |
 | `measurement.timeline` | `true` | Write per-event Parquet without blocking submission |
 | `measurement.request_log` | `true` | Write schema-v15 per-request JSONL; disable for summary-only capacity tests |
+| `measurement.steady_state.warmup_rounds` | `0` | Rounds each opening session runs before the steady-state window starts; needs `saturated` and `max_concurrency` |
 | `measurement.slo.ttft_ms` | unset | Run-level TTFT upper bound |
 | `measurement.slo.tpot_ms` | unset | Run-level token-delivery TPOT upper bound |
 | `measurement.slo.e2e_ms` | unset | Run-level submission-to-completion upper bound |
+
+### Steady state of a run at fixed concurrency
+
+A saturated run with `replay.max_concurrency` holds that concurrency only in its
+middle. It opens with as many simultaneous cold prompts, and it ends on a tail
+where finished sessions have no successor. `replay.common` in `summary.json`
+averages over all of it. `steady_state` covers the middle alone:
+
+- it starts when every opening session has run `warmup_rounds` rounds;
+- it ends at the first session completion that leaves a slot empty;
+- latency figures are over successful steps sent and completed inside it;
+- throughput counts the tokens that arrived inside it, whichever step they belong
+  to, from the per-event timeline. It is null with `measurement.timeline: false`.
+
+`steady_state` is null for trace-timed or uncapped runs, and when the trace is too
+short for the concurrency (`terminal.log` says why). Check `run_fraction` and
+`steps` before quoting it: which steps fall inside depends on the server's speed,
+so compare servers on a trace long enough that the window holds most of the run.
+
+`tpot_ms_token_weighted`, there and in `replay.common`, is total delivery time
+over total tokens delivered. `tpot_ms_avg` weighs a 5-token answer like a
+500-token one.
 
 ### Output
 

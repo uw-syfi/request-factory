@@ -146,6 +146,9 @@ For a run, always report:
 - attempted/success/failed steps and early-stopped sessions;
 - request/output-token throughput plus TTFT and TPOT;
 - planned and server-measured prefix hit rates together;
+- for a saturated run with `max_concurrency`, the `steady_state` figures with
+  their `steps` and `run_fraction`, not only the whole-run averages, which
+  include the opening burst and the drain;
 - timeline dropped-request count;
 - SLO source and applicable denominator, when declared.
 

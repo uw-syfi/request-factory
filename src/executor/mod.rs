@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::backend::GenerationClient;
 use crate::cli::Args;
 use crate::release::ArrivalMode;
+use crate::steady::SteadyStateConfig;
 use crate::util::reaches_context_limit;
 
 pub(crate) use admission::drive_bounded;
@@ -17,9 +18,9 @@ pub(crate) use independent::run_independent_request;
 pub(crate) use multimodal::{prepare_multimodal_requests, run_multimodal_request, MultimodalState};
 pub(crate) use session::run_session;
 
-/// The four run-level decisions a workload-unit executor actually makes.
+/// The run-level decisions a workload-unit executor actually makes.
 ///
-/// `Args` has twenty fields and the executors read these four. Handing over the
+/// `Args` has twenty fields and the executors read these few. Handing over the
 /// whole struct made every executor look like it might depend on the endpoint
 /// URL or the log path, and left no way to tell from a type what a change to
 /// `Args` could reach.
@@ -33,6 +34,8 @@ pub(crate) struct RunPolicy {
     skip_when_reaching_limit: bool,
     /// Whether a session stops after its first failed round.
     pub(crate) stop_session_on_error: bool,
+    /// Whether the summary will ask when each token arrived.
+    pub(crate) reports_steady_state: bool,
 }
 
 impl RunPolicy {
@@ -42,6 +45,7 @@ impl RunPolicy {
             max_model_len: args.max_model_len,
             skip_when_reaching_limit: args.skip_when_reaching_limit,
             stop_session_on_error: args.stop_session_on_error,
+            reports_steady_state: SteadyStateConfig::from_args(args).is_some(),
         }
     }
 

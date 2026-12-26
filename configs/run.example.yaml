@@ -31,6 +31,10 @@ replay:
 measurement:
   timeline: true
   request_log: true
+  # Only for arrival_mode: saturated with max_concurrency: leave the opening
+  # burst of simultaneous cold prompts out of the summary's steady_state.
+  # steady_state:
+  #   warmup_rounds: 1
   # Omit this block when the run declares no global objective.
   slo:
     ttft_ms: 500
