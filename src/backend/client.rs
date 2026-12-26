@@ -198,10 +198,11 @@ impl GenerationClient {
         // Prefer the server's exact generated token ids (return_token_ids) for carry-forward, but
         // trust them only when their count matches the server's completion_tokens. Otherwise (an
         // older server that ignored the flag, or a shape mismatch) fall back to the re-encoded ids.
-        let output_ids_exact = server.completion_tokens.map_or_else(
-            || !output_token_ids.is_empty(),
-            |count| output_token_ids.len() == count,
-        );
+        let output_ids_exact = server
+            .completion_tokens
+            .map_or(!output_token_ids.is_empty(), |count| {
+                output_token_ids.len() == count
+            });
         let output_ids: Vec<u32> = if output_ids_exact {
             output_token_ids
         } else {
