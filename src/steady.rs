@@ -250,7 +250,7 @@ pub(crate) fn token_weighted_tpot_ms(
     let (time_ms, tokens) = deliveries.fold((0.0, 0), |(time_ms, tokens), (ms, count)| {
         (time_ms + ms, tokens + count)
     });
-    (tokens > 0).then(|| time_ms / tokens as f64)
+    (tokens > 0).then_some(time_ms / tokens as f64)
 }
 
 fn sorted(values: impl Iterator<Item = f64>) -> Vec<f64> {
