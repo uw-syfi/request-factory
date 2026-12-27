@@ -231,7 +231,7 @@ impl StreamAccumulator {
             .output_token_ids
             .len()
             .checked_sub(self.first_token_event_tokens)?;
-        (after_first > 0 && last >= first).then(|| (last - first) / after_first as f64)
+        (after_first > 0 && last >= first).then_some((last - first) / after_first as f64)
     }
 }
 
