@@ -51,7 +51,7 @@ impl Backend for VllmTokensBackend {
             sampling_params: SamplingParams {
                 max_tokens: req.max_tokens,
                 temperature: req.temperature,
-                ignore_eos: true,
+                ignore_eos: req.ignore_eos,
             },
             stream: req.stream,
             stream_options: req.stream.then_some(StreamOptions {
@@ -78,6 +78,7 @@ mod tests {
                 request_id: "req-1",
                 prompt: Prompt::Tokens(&[11, 22, 33]),
                 max_tokens: 4,
+                ignore_eos: true,
                 temperature: 0.0,
                 stream: true,
             })
@@ -124,5 +125,46 @@ mod tests {
         assert_eq!(usage.completion_tokens, Some(2));
         assert_eq!(usage.total_tokens, Some(5));
         assert_eq!(usage.cached_prompt_tokens, Some(1));
+        assert_eq!(usage.drafted_tokens, None);
+        assert_eq!(usage.accepted_draft_tokens, None);
+    }
+
+    #[test]
+    fn a_length_limit_lets_the_model_stop() {
+        let payload = VllmTokensBackend
+            .serialize_payload(&GenRequest {
+                model: "m",
+                request_id: "req-1",
+                prompt: Prompt::Tokens(&[11]),
+                max_tokens: 4,
+                ignore_eos: false,
+                temperature: 0.0,
+                stream: true,
+            })
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(payload["sampling_params"]["ignore_eos"], false);
+    }
+
+    #[test]
+    fn guessed_tokens_are_the_accepted_and_the_rejected_ones() {
+        let guesses = |details: &str| {
+            let data = format!(
+                r#"{{"choices": [], "usage": {{"completion_tokens": 9, "completion_tokens_details": {details}}}}}"#
+            );
+            let usage = VllmTokensBackend
+                .parse_event(data.as_bytes())
+                .unwrap()
+                .usage
+                .unwrap();
+            (usage.drafted_tokens, usage.accepted_draft_tokens)
+        };
+        assert_eq!(
+            guesses(r#"{"accepted_prediction_tokens": 5, "rejected_prediction_tokens": 4}"#),
+            (Some(9), Some(5))
+        );
+        // A server that counts only reasoning tokens reported nothing on guesses.
+        assert_eq!(guesses(r#"{"reasoning_tokens": 0}"#), (None, None));
+        assert_eq!(guesses("null"), (None, None));
     }
 }

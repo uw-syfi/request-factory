@@ -30,6 +30,15 @@ pub enum BackendKind {
     OpenaiRealtime,
 }
 
+/// What a trace's `output_len` asks of the server.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputLength {
+    /// Decode exactly `output_len` tokens: the end-of-sequence token is ignored.
+    Exact,
+    /// Decode at most `output_len` tokens and let the model end its answer.
+    Limit,
+}
+
 #[derive(Parser, Debug, Clone)]
 #[command(
     author,
@@ -94,6 +103,15 @@ pub struct Args {
 
     #[arg(long, default_value_t = 0.0)]
     pub temperature: f64,
+
+    /// Whether `output_len` is the length of the answer or only its limit.
+    ///
+    /// `exact` reproduces a recorded decode workload whatever the model would
+    /// say. `limit` lets the model stop, which is what a measurement needs when
+    /// the text itself matters: past its natural end a model repeats itself, and
+    /// repetition flatters speculative decoding.
+    #[arg(long, value_enum, default_value = "exact")]
+    pub output_length: OutputLength,
 
     /// Limit top-level workload units (sessions or independent requests).
     #[arg(long, alias = "max-sessions")]

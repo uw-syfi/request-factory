@@ -38,14 +38,15 @@ impl TokenProvider {
 
 /// Builds each round's prompt token ids from the materialized prefix/append
 /// split: replay `prefix_len` prior-context tokens, then append `input_len`
-/// fresh synthetic tokens.
+/// fresh ones, recorded in the round or drawn from the synthetic pool.
 ///
 /// The split itself is not decided here — it was resolved when the canonical
 /// trace was generated. This type owns only the token ids and the one thing that
 /// generation could not know: whether the replayed conversation really produced
 /// the context the file assumed.
 pub(crate) struct PromptBuilder {
-    token_provider: TokenProvider,
+    /// `None` when the file records its own tokens, which leaves nothing to draw.
+    token_provider: Option<TokenProvider>,
     context_tokens: Vec<u32>,
 }
 
@@ -65,9 +66,18 @@ pub(crate) struct PromptBuild {
 }
 
 impl PromptBuilder {
-    pub(crate) fn new(token_provider: TokenProvider) -> Self {
+    /// For sessions that declare lengths and leave the words to this client.
+    pub(crate) fn synthetic(token_provider: TokenProvider) -> Self {
         Self {
-            token_provider,
+            token_provider: Some(token_provider),
+            context_tokens: Vec::new(),
+        }
+    }
+
+    /// For sessions that record their tokens.
+    pub(crate) fn recorded() -> Self {
+        Self {
+            token_provider: None,
             context_tokens: Vec::new(),
         }
     }
@@ -84,7 +94,14 @@ impl PromptBuilder {
         let derived_append_len = step.input_len + prefix_shortfall_len;
 
         let mut prompt_ids = self.context_tokens[..derived_prefix_len].to_vec();
-        prompt_ids.extend(self.token_provider.take(derived_append_len));
+        if let Some(input_ids) = &step.input_ids {
+            // The loader proved every recorded prefix lies inside the previous
+            // prompt, and a recorded context never holds anything else.
+            debug_assert_eq!(prefix_shortfall_len, 0);
+            prompt_ids.extend_from_slice(input_ids);
+        } else if let Some(token_provider) = &mut self.token_provider {
+            prompt_ids.extend(token_provider.take(derived_append_len));
+        }
         PromptBuild {
             prompt_ids,
             derived_prefix_len,
@@ -96,9 +113,14 @@ impl PromptBuilder {
     /// Carry this round's prompt plus the model's real output tokens forward as the next round's
     /// context. Using the real output (not synthetic) keeps the previous-output region of the next
     /// prefix byte-identical to what the server cached, so it stays prefix-cache-hittable.
+    ///
+    /// A recorded session carries the prompt alone: its next round already holds
+    /// the answer that was given when it was recorded.
     pub(crate) fn commit_output(&mut self, prompt_ids: Vec<u32>, output_ids: Vec<u32>) {
         self.context_tokens = prompt_ids;
-        self.context_tokens.extend(output_ids);
+        if self.token_provider.is_some() {
+            self.context_tokens.extend(output_ids);
+        }
     }
 }
 
@@ -288,6 +310,7 @@ mod tests {
             round_idx: 0,
             prefix_len,
             input_len,
+            input_ids: None,
             output_len,
             tool_wait_after_ms: 0.0,
             slo: Default::default(),
@@ -298,7 +321,7 @@ mod tests {
 
     fn builder(pool_len: usize) -> PromptBuilder {
         let pool = Arc::new((0..pool_len as u32).collect());
-        PromptBuilder::new(TokenProvider::new(pool, 0).unwrap())
+        PromptBuilder::synthetic(TokenProvider::new(pool, 0).unwrap())
     }
 
     // How a trace's split was chosen is covered by `tracegen`'s policy tests.
@@ -321,6 +344,25 @@ mod tests {
         assert_eq!(second.derived_prefix_len, 6);
         assert_eq!(second.derived_append_len, 2);
         assert_eq!(second.prefix_shortfall_len, 0);
+    }
+
+    #[test]
+    fn a_recorded_round_ignores_what_the_server_answered() {
+        let mut builder = PromptBuilder::recorded();
+        let mut first = step(0, 3, 8);
+        first.input_ids = Some(vec![7, 8, 9]);
+        let built = builder.build_prompt(&first);
+        assert_eq!(built.prompt_ids, vec![7, 8, 9]);
+        builder.commit_output(built.prompt_ids, vec![91, 92]);
+
+        let mut second = step(2, 2, 8);
+        second.input_ids = Some(vec![5, 6]);
+        let built = builder.build_prompt(&second);
+
+        assert_eq!(built.prompt_ids, vec![7, 8, 5, 6]);
+        assert_eq!(built.derived_prefix_len, 2);
+        assert_eq!(built.derived_append_len, 2);
+        assert_eq!(built.prefix_shortfall_len, 0);
     }
 
     #[test]

@@ -80,6 +80,7 @@ pub(crate) struct CommonState {
 pub(crate) struct TextGenerationState {
     pub(crate) common: CommonState,
     pub(crate) client: Arc<GenerationClient>,
+    /// Empty when the workload records its own tokens.
     pub(crate) token_pool: Arc<Vec<u32>>,
 }
 

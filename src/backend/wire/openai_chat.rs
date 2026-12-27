@@ -47,7 +47,7 @@ impl Serialize for Body<'_> {
         // prompt emits EOS almost immediately and the declared decode length --
         // the thing the trace exists to reproduce -- collapses.
         if self.dialect.name != "openai" {
-            map.serialize_entry("ignore_eos", &true)?;
+            map.serialize_entry("ignore_eos", &self.req.ignore_eos)?;
         }
         // OpenAI deprecated `max_tokens` for `max_completion_tokens`, and M*
         // needs its own second name or it ignores the cap entirely.
@@ -105,6 +105,7 @@ mod tests {
                 request_id: "r1",
                 prompt: Prompt::Parts(&parts),
                 max_tokens: 64,
+                ignore_eos: true,
                 temperature: 0.0,
                 stream: true,
             })
@@ -133,6 +134,7 @@ mod tests {
                 request_id: "r1",
                 prompt: Prompt::Parts(&parts),
                 max_tokens: 8,
+                ignore_eos: true,
                 temperature: 0.0,
                 stream: true,
             })
@@ -160,6 +162,7 @@ mod tests {
                 request_id: "r1",
                 prompt: Prompt::Parts(parts),
                 max_tokens: 64,
+                ignore_eos: true,
                 temperature: 0.0,
                 stream: true,
             })
@@ -236,6 +239,7 @@ mod tests {
                 request_id: "r1",
                 prompt: Prompt::Parts(&parts),
                 max_tokens: 8,
+                ignore_eos: true,
                 temperature: 0.0,
                 stream: true,
             })

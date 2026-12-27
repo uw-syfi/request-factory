@@ -62,6 +62,7 @@ struct OpenAiUsage {
     completion_tokens: Option<usize>,
     total_tokens: Option<usize>,
     prompt_tokens_details: Option<PromptTokenDetails>,
+    completion_tokens_details: Option<CompletionTokenDetails>,
     cached_tokens: Option<usize>,
     cached_input_tokens: Option<usize>,
     cache_read_input_tokens: Option<usize>,
@@ -74,9 +75,23 @@ struct PromptTokenDetails {
     cached_tokens: Option<usize>,
 }
 
+/// The OpenAI schema counts guessed tokens as accepted and rejected ones.
+#[derive(Default, Deserialize)]
+struct CompletionTokenDetails {
+    accepted_prediction_tokens: Option<usize>,
+    rejected_prediction_tokens: Option<usize>,
+}
+
 impl OpenAiUsage {
     fn normalize(self) -> Usage {
+        let guesses = self.completion_tokens_details.unwrap_or_default();
         Usage {
+            // Offered is the sum, so half a report is no report.
+            drafted_tokens: guesses
+                .accepted_prediction_tokens
+                .zip(guesses.rejected_prediction_tokens)
+                .map(|(accepted, rejected)| accepted.saturating_add(rejected)),
+            accepted_draft_tokens: guesses.accepted_prediction_tokens,
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.total_tokens,

@@ -17,6 +17,8 @@ client-visible path.
 
 - Replay independent requests or multi-round sessions while preserving arrival
   timing, session order, output lengths, and tool waits.
+- Replay recorded prompts token for token and let the model end its answers, for
+  measurements that depend on the text, such as speculative decoding.
 - Exercise text, image, audio, video, transcription, and realtime APIs.
 - Generate synthetic workloads or prepare benchmark datasets such as Food-101,
   VBench, and Seed-TTS.

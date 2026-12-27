@@ -24,18 +24,22 @@ pub(crate) async fn run_session(
     steps: Vec<SessionRound>,
 ) {
     wait_for_session_arrival(&state, &steps).await;
-    let token_provider = match TokenProvider::new(
-        state.token_pool.clone(),
-        session_ordinal.wrapping_mul(9_973),
-    ) {
-        Ok(provider) => provider,
-        Err(err) => {
-            eprintln!("session {session_id}: {err}");
-            state.common.stats.record_unit_done();
-            return;
+    // One file has one format, so either every round records its tokens or none.
+    let mut prompt_builder = if steps.iter().all(|step| step.input_ids.is_some()) {
+        PromptBuilder::recorded()
+    } else {
+        match TokenProvider::new(
+            state.token_pool.clone(),
+            session_ordinal.wrapping_mul(9_973),
+        ) {
+            Ok(provider) => PromptBuilder::synthetic(provider),
+            Err(err) => {
+                eprintln!("session {session_id}: {err}");
+                state.common.stats.record_unit_done();
+                return;
+            }
         }
     };
-    let mut prompt_builder = PromptBuilder::new(token_provider);
 
     for step in steps {
         let PromptBuild {
@@ -93,7 +97,8 @@ pub(crate) async fn run_session(
             break;
         }
 
-        // Carry the model's real output tokens forward (not synthetic) so the previous-output
+        // Carry the model's real output tokens forward (not synthetic; a
+        // recorded session drops them) so the previous-output
         // region of the next prefix matches what the server cached and stays cache-hittable.
         prompt_builder.commit_output(prompt_ids, output_ids);
 

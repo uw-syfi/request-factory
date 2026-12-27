@@ -25,19 +25,35 @@ Launcher flags apply to every task: `--build-type {release,debug}` defaults to
 | Key | Default | Meaning |
 |---|---|---|
 | `input.trace` | required | CSV or JSONL workload path |
-| `input.format` | required | Executable values: `text-generation-session-execution-v2`, `text-generation-independent`, `multimodal-independent-v1` |
+| `input.format` | required | Executable values: `text-generation-session-execution-v2`, `text-generation-session-tokens-v1`, `text-generation-independent`, `multimodal-independent-v1` |
 | `input.tags` | `[]` | `slo` and/or `priority` column bundles for text CSV |
-| `corpus.text_file` | required for text | Text used to construct synthetic token-ID prompts |
-| `corpus.tokenizer` | required for text | `tokenizer.json`, model directory, or Hugging Face repository ID |
+| `corpus.text_file` | required for length-only text | Text used to construct synthetic token-ID prompts |
+| `corpus.tokenizer` | required for length-only text | `tokenizer.json`, model directory, or Hugging Face repository ID |
 | `corpus.token_pool_limit` | workload-derived | Positive cap on the token pool |
 
-Omit `corpus` for multimodal JSONL. Eight other `InputFileFormat` values describe
+Omit `corpus` for `text-generation-session-tokens-v1` and multimodal JSONL: those
+files hold the prompts themselves. Eight other `InputFileFormat` values describe
 shape-only media CSV schemas shared with simulators, but the live runner rejects
 them because they do not contain media bytes: `image-to-text-independent`,
 `video-to-text-independent`, `audio-to-text-independent`,
 `text-to-image-independent`, `text-to-video-independent`,
 `text-to-speech-independent`, `image-to-video-independent`, and
 `omni-generation-independent`.
+
+#### `text-generation-session-tokens-v1`
+
+Use it when the words decide the result: how many guessed tokens a speculative
+decoder keeps, or where a model ends its answer. JSON Lines, one round a line:
+
+```json
+{"request_id": "session_a_round_000001", "session_id": "a", "round_idx": 1, "arrival_time_ms": 0, "prefix_len": 5, "input_ids": [9707, 11, 1879], "output_len": 64, "tool_wait_after_ms": 250}
+```
+
+A round's prompt is the first `prefix_len` tokens of the previous round's
+**prompt**, then `input_ids`. The other fields and the order of the lines follow
+`text-generation-session-execution-v2`; `input_len` is not declared, tags are not
+accepted. The server's answer never enters a later prompt, so a recorded answer
+belongs into the next round's `input_ids`, and every server is asked the same.
 
 ### Server
 
@@ -62,6 +78,7 @@ See the support matrix in the [README](../README.md#serverdialect-which-vocabula
 |---|---|---|
 | `replay.arrival_mode` | `trace-timed` | `trace-timed` honors/rescales arrivals; `saturated` releases everything immediately |
 | `replay.rate` | trace rate | Positive workload units/s; incompatible with `saturated` and owned by `search` during sweeps |
+| `replay.output_length` | `exact` | `exact` decodes `output_len` tokens and ignores the end-of-sequence token; `limit` lets the model end its answer earlier. Under `limit`, `output_mismatch_steps` counts the answers that did |
 | `replay.max_items` | all | Keep the first N units after validating the full file |
 | `replay.max_concurrency` | unlimited | Active top-level units; a session holds its slot across rounds and tool waits |
 | `replay.processes` | `1` | Process shards; values above one require a saturated `run` |
@@ -72,7 +89,7 @@ See the support matrix in the [README](../README.md#serverdialect-which-vocabula
 | `replay.context.max_model_len` | unset | Report context overflow; text replay only |
 | `replay.context.on_limit` | `send` | `send` anyway or `skip` while reserving one context token |
 | `measurement.timeline` | `true` | Write per-event Parquet without blocking submission |
-| `measurement.request_log` | `true` | Write schema-v15 per-request JSONL; disable for summary-only capacity tests |
+| `measurement.request_log` | `true` | Write schema-v16 per-request JSONL; disable for summary-only capacity tests |
 | `measurement.slo.ttft_ms` | unset | Run-level TTFT upper bound |
 | `measurement.slo.tpot_ms` | unset | Run-level token-delivery TPOT upper bound |
 | `measurement.slo.e2e_ms` | unset | Run-level submission-to-completion upper bound |
@@ -90,6 +107,16 @@ See the support matrix in the [README](../README.md#serverdialect-which-vocabula
 
 Output names must be single path components. Every launcher run also snapshots
 `launcher-config.yaml` and `command.txt`.
+
+### Speculative decoding
+
+`server_usage.drafted_tokens` and `accepted_draft_tokens` in the request log, and
+`draft_acceptance_rate` with its sums in the summary, hold what the server's usage
+says of its own guesses: OpenAI's `completion_tokens_details.accepted_prediction_tokens`
+and `rejected_prediction_tokens`, or SGLang's `spec_num_proposed_drafts` and
+`spec_num_correct_drafts`. `draft_measured_steps` counts the requests that told
+them. A server that reports neither leaves them null and zero steps measured;
+vLLM has them only as totals of the process in `/metrics`.
 
 ## `sweep`-only keys
 
