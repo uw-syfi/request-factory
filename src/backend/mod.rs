@@ -41,6 +41,7 @@ pub(crate) fn bench_serialize_vllm_request(prompt_ids: &[u32]) -> Vec<u8> {
             request_id: "bench-request",
             prompt: Prompt::Tokens(prompt_ids),
             max_tokens: 32,
+            ignore_eos: true,
             temperature: 0.0,
             stream: true,
         })
@@ -65,6 +66,7 @@ pub(crate) fn bench_serialize_chat_request(dialect: &str, text: &str, images: us
             request_id: "bench-request",
             prompt: Prompt::Parts(&parts),
             max_tokens: 32,
+            ignore_eos: true,
             temperature: 0.0,
             stream: true,
         })
@@ -461,6 +463,8 @@ pub(crate) struct GenRequest<'a> {
     pub(crate) request_id: &'a str,
     pub(crate) prompt: Prompt<'a>,
     pub(crate) max_tokens: usize,
+    /// Decode to `max_tokens` whatever the model says; see `cli::OutputLength`.
+    pub(crate) ignore_eos: bool,
     pub(crate) temperature: f64,
     pub(crate) stream: bool,
 }
@@ -471,6 +475,10 @@ pub(crate) struct Usage {
     pub(crate) completion_tokens: Option<usize>,
     pub(crate) total_tokens: Option<usize>,
     pub(crate) cached_prompt_tokens: Option<usize>,
+    /// Tokens a speculative decoder guessed for this request, and how many of
+    /// them the model kept. Absent when the server does not report them.
+    pub(crate) drafted_tokens: Option<usize>,
+    pub(crate) accepted_draft_tokens: Option<usize>,
 }
 
 /// Normalized view of one streamed response object (or a full non-streaming body).

@@ -72,7 +72,7 @@ uv run python -m launcher selfcheck configs/selfcheck.yaml
 
 ```text
 input       file, complete format, and tags
-corpus      text corpus, tokenizer, and token-pool limit (text replay only)
+corpus      text corpus, tokenizer, and token-pool limit (length-only text replay)
 server      endpoint, backend, model, and sampling
 replay      arrival, capacity, context-limit, and failure policy
 measurement timeline and optional run-level SLO
@@ -111,6 +111,7 @@ The CLI therefore selects one complete format:
 ```text
 --input-file-format text-generation-independent
 --input-file-format text-generation-session-execution-v2
+--input-file-format text-generation-session-tokens-v1
 --input-file-format image-to-text-independent
 ```
 
@@ -176,6 +177,10 @@ TextGenerationIndependent
 TextGenerationSessionExecutionV2
   └─ format/text_generation/session.rs::load
        └─ SessionPlans
+
+TextGenerationSessionTokensV1
+  └─ format/text_generation/session_tokens.rs::load
+       └─ SessionPlans (each round with its own token ids)
 ```
 
 Every family-format module owns:
@@ -228,10 +233,14 @@ type SessionPlans = Vec<(String, Vec<SessionRound>)>;
 Grouping belongs to format parsing because round order, prefix, and tool wait
 are meanings encoded in the bytes. They are not optional replay policy.
 
+The token-id format has the same topology, checked by the same rules, and adds
+the words. Its prefix is copied from the previous round's prompt rather than from
+the realized context, so what a server answers changes no later prompt.
+
 ### Valid schema does not imply executable by this client
 
 The shared schema defines several request families. The runtime executes the
-two text formats and asset-backed `multimodal-independent-v1`; shape-only media
+three text formats and asset-backed `multimodal-independent-v1`; shape-only media
 CSV formats remain parseable but non-executable because dimensions and token
 counts are not media content. `load_workload` rejects them at the runtime
 boundary rather than inventing assets.
@@ -369,8 +378,9 @@ remain indivisible.
 
 ## 8. `tokens.rs` materializes actual prompts
 
-Input rows carry lengths and prefix relationships, not concrete token ids for
-this replay.
+Length-only rows carry lengths and prefix relationships, not concrete token ids
+for this replay. `text-generation-session-tokens-v1` carries the ids: its rounds
+skip the pool, the tokenizer and the carry-forward of the answer.
 
 An independent request draws `input_len` tokens from the shared synthetic
 pool. A session round uses `PromptBuilder`:
@@ -402,6 +412,7 @@ GenRequest {
     request_id,
     prompt: Prompt::Tokens(...),
     max_tokens,
+    ignore_eos,      // replay.output_length: exact, or a limit
     ...
 }
 ```

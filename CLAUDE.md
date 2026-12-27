@@ -139,7 +139,7 @@ the other is the failure mode the preflight exists to prevent.
   `sweep.json` / `selfcheck.json`, and `launcher-config.yaml` + `command.txt`
   snapshotted beside every run.
 - The JSONL record contract is versioned (`src/record.rs`, currently schema
-  v15); changing fields means bumping it and updating the README's output
+  v16); changing fields means bumping it and updating the README's output
   contract section.
 
 ## Keeping the interface in sync

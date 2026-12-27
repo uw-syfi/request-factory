@@ -98,6 +98,7 @@ prompt，也可能表示 session round 新追加的 suffix。因此 CLI 必须�
 ```text
 --input-file-format text-generation-independent
 --input-file-format text-generation-session-execution-v2
+--input-file-format text-generation-session-tokens-v1
 --input-file-format image-to-text-independent
 ```
 

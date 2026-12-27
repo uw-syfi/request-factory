@@ -6,7 +6,7 @@ use crate::schema::{Modality, OutputSpec, RequestPriority, RequestSlo, RequestSp
 use crate::slo::SloMeasurement;
 use crate::util::prefix_hit_rate;
 
-const STEP_LOG_SCHEMA_VERSION: u32 = 15;
+const STEP_LOG_SCHEMA_VERSION: u32 = 16;
 
 /// One JSONL record: a typed source plus measurements shared by text generation.
 ///
@@ -208,6 +208,10 @@ pub(crate) struct ServerUsageLog {
     pub(crate) cached_prompt_tokens: Option<usize>,
     pub(crate) uncached_prompt_tokens: Option<usize>,
     pub(crate) prefix_hit_rate: Option<f64>,
+    /// Tokens the server's speculative decoder guessed for this request, and how
+    /// many of them the model kept. `None` when the server reports no such count.
+    pub(crate) drafted_tokens: Option<usize>,
+    pub(crate) accepted_draft_tokens: Option<usize>,
 }
 
 impl StepLog {
@@ -389,6 +393,7 @@ mod tests {
             round_idx: 2,
             prefix_len: 8,
             input_len: 4,
+            input_ids: None,
             output_len: 3,
             tool_wait_after_ms: 5.0,
             slo: Default::default(),
@@ -399,7 +404,7 @@ mod tests {
             serde_json::to_value(StepLog::session_round(&step, 12, 8, 4, 0, outcome())).unwrap();
 
         assert_eq!(value["source"]["type"], "session_round");
-        assert_eq!(value["schema_version"], 15);
+        assert_eq!(value["schema_version"], 16);
         // A trace that declared no `slo` tag leaves no trace of it in the record:
         // absent, not null, so a reader can tell "the file had no such column"
         // from "the row left it blank".
@@ -423,6 +428,7 @@ mod tests {
             round_idx: 0,
             prefix_len: 0,
             input_len: 4,
+            input_ids: None,
             output_len: 3,
             tool_wait_after_ms: 0.0,
             slo: RequestSlo {

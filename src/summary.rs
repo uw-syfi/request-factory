@@ -77,6 +77,12 @@ pub(crate) struct CommonReplaySummary {
     completion_amortized_tpot_ms_p90: Option<f64>,
     completion_amortized_tpot_ms_max: Option<f64>,
     context_overflow_steps: usize,
+    /// Requests whose usage block told how many tokens were guessed and kept.
+    /// The sums and the rate are over those requests alone.
+    draft_measured_steps: usize,
+    drafted_tokens: usize,
+    accepted_draft_tokens: usize,
+    draft_acceptance_rate: Option<f64>,
 }
 
 /// Raw observations needed for cross-request metrics.
@@ -187,6 +193,15 @@ impl CommonReplaySummary {
         } else {
             self.media_output_steps += 1;
         }
+        if let Some((drafted, accepted)) = outcome
+            .server_usage
+            .as_ref()
+            .and_then(|usage| usage.drafted_tokens.zip(usage.accepted_draft_tokens))
+        {
+            self.draft_measured_steps += 1;
+            self.drafted_tokens += drafted;
+            self.accepted_draft_tokens += accepted;
+        }
         self.output_bytes += outcome.output_bytes;
         self.total_duration_ms_sum += outcome.total_duration_ms;
         if outcome.first_token_id_ms.is_some() {
@@ -197,6 +212,7 @@ impl CommonReplaySummary {
     }
 
     fn finalize(&mut self, measurements: &mut ReplayMeasurements) {
+        self.draft_acceptance_rate = ratio(self.accepted_draft_tokens, self.drafted_tokens);
         if !measurements.total_durations_ms.is_empty() {
             measurements
                 .total_durations_ms
@@ -777,6 +793,32 @@ mod tests {
     }
 
     #[test]
+    fn draft_acceptance_is_over_the_steps_that_reported_it() {
+        let usage = |drafted, accepted| crate::record::ServerUsageLog {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(4),
+            total_tokens: Some(104),
+            cached_prompt_tokens: Some(0),
+            uncached_prompt_tokens: Some(100),
+            prefix_hit_rate: Some(0.0),
+            drafted_tokens: drafted,
+            accepted_draft_tokens: accepted,
+        };
+        let mut summary = CommonReplaySummary::default();
+        for (drafted, accepted) in [(Some(6), Some(3)), (Some(2), Some(1)), (None, None)] {
+            let mut step = outcome("r1", 0.0, 1.0, 10.0, Some(1.0), 4, "SUCCESS");
+            step.server_usage = Some(usage(drafted, accepted));
+            summary.add(4, &step);
+        }
+        summary.finalize(&mut ReplayMeasurements::default());
+
+        assert_eq!(summary.draft_measured_steps, 2);
+        assert_eq!(summary.drafted_tokens, 8);
+        assert_eq!(summary.accepted_draft_tokens, 4);
+        assert_close(summary.draft_acceptance_rate, 0.5);
+    }
+
+    #[test]
     fn prefix_summary_uses_the_derived_prefix_not_the_traces_own() {
         let source = SessionRoundSource {
             session_id: "session".to_string(),
@@ -803,6 +845,8 @@ mod tests {
             cached_prompt_tokens: Some(80),
             uncached_prompt_tokens: Some(20),
             prefix_hit_rate: Some(0.8),
+            drafted_tokens: None,
+            accepted_draft_tokens: None,
         });
 
         let mut summary = PrefixCacheSummary::default();

@@ -158,37 +158,14 @@ pub async fn run_once_reusing(args: Args, corpus: &mut CorpusCache) -> Result<Ru
         text_workload => text_workload,
     };
 
-    // Size the synthetic token pool to the workload by default: it must exceed the longest
-    // prompt so no single request repeats content, and stay larger than the session count so
-    // per-session seed offsets stay distinct (otherwise distant sessions draw identical content
-    // and fabricate cross-session prefix-cache hits). The 100M floor gives ~100 sessions of
-    // 1M-token context their own non-overlapping content window (~400 MB of u32).
-    const MIN_TOKEN_POOL: usize = 100_000_000;
-    let pool_limit = args.token_pool_limit.unwrap_or_else(|| {
-        workload_summary
-            .max_prompt_len()
-            .saturating_mul(2)
-            .max(workload.unit_count())
-            .max(MIN_TOKEN_POOL)
-    });
-    let tokenizer_path = args
-        .tokenizer
-        .as_deref()
-        .ok_or_else(|| anyhow!("--tokenizer is required for text-generation formats"))?;
-    let text_file = args
-        .text_file
-        .as_deref()
-        .ok_or_else(|| anyhow!("--text-file is required for text-generation formats"))?;
-    let (tokenizer, token_pool) = corpus.get_or_build(tokenizer_path, text_file, pool_limit)?;
-    if token_pool.len() < workload_summary.max_prompt_len() {
-        eprintln!(
-            "warning: token pool ({} tokens) is smaller than the longest prompt ({} tokens); \
-             synthetic content will repeat within a single request and may distort prefix-cache \
-             measurement. Use a larger --text-file corpus.",
-            token_pool.len(),
-            workload_summary.max_prompt_len(),
-        );
-    }
+    let (tokenizer, token_pool) = if input_file_format.carries_content() {
+        // Nothing to draw and nothing to re-encode: the file has the prompts, and
+        // an answer never becomes part of a later one.
+        (None, Arc::new(Vec::new()))
+    } else {
+        let (tokenizer, token_pool) = load_corpus(&args, &workload, &workload_summary, corpus)?;
+        (Some(tokenizer), token_pool)
+    };
     let total_steps = workload_summary.total_steps();
 
     let client = Arc::new(GenerationClient::new(&args, tokenizer)?);
@@ -198,23 +175,8 @@ pub async fn run_once_reusing(args: Args, corpus: &mut CorpusCache) -> Result<Ru
     // Only workloads that actually reuse prefixes are held to this; see
     // `WorkloadSummary::depends_on_prefix_cache`.
     if workload_summary.depends_on_prefix_cache() {
-        // Probe the TAIL of the pool: workload unit 0 seeds at offset 0, so a head
-        // probe would warm its first prompt and fabricate a cache hit there.
-        //
-        // The probe must span at least one whole block, because that is the
-        // granularity a server caches at. Blocks are usually tiny (vLLM
-        // defaults to 16), but a hybrid attention/SSM model sizes its attention
-        // block so the attention page covers the mamba page — 1056 tokens for
-        // Qwen3.6-35B-A3B. A 512-token probe spans zero full blocks there, so
-        // the gate could never pass however the server was configured, and it
-        // would blame "prefix caching disabled" for what is really a probe too
-        // short to cache. 8k clears any block size in practice while staying
-        // bounded, so a long-context workload does not pay for two extra
-        // full-length prefills.
-        const PREFLIGHT_PROBE_TOKENS: usize = 8192;
-        let probe_len = token_pool.len().min(PREFLIGHT_PROBE_TOKENS);
         client
-            .preflight_cache_check(&token_pool[token_pool.len() - probe_len..])
+            .preflight_cache_check(&cache_probe(&workload, &token_pool))
             .await
             .context("prefix-cache preflight failed")?;
     }
@@ -336,6 +298,81 @@ pub async fn run_once_reusing(args: Args, corpus: &mut CorpusCache) -> Result<Ru
     write_summary_if_requested(args.summary_path.as_deref(), &summary)?;
 
     Ok(summary)
+}
+
+/// Load the tokenizer, then size and build the synthetic token pool.
+fn load_corpus(
+    args: &Args,
+    workload: &ReplayWorkload,
+    workload_summary: &WorkloadSummary,
+    corpus: &mut CorpusCache,
+) -> Result<(Arc<tokenizers::Tokenizer>, Arc<Vec<u32>>)> {
+    // Size the synthetic token pool to the workload by default: it must exceed the longest
+    // prompt so no single request repeats content, and stay larger than the session count so
+    // per-session seed offsets stay distinct (otherwise distant sessions draw identical content
+    // and fabricate cross-session prefix-cache hits). The 100M floor gives ~100 sessions of
+    // 1M-token context their own non-overlapping content window (~400 MB of u32).
+    const MIN_TOKEN_POOL: usize = 100_000_000;
+    let pool_limit = args.token_pool_limit.unwrap_or_else(|| {
+        workload_summary
+            .max_prompt_len()
+            .saturating_mul(2)
+            .max(workload.unit_count())
+            .max(MIN_TOKEN_POOL)
+    });
+    let tokenizer_path = args
+        .tokenizer
+        .as_deref()
+        .ok_or_else(|| anyhow!("--tokenizer is required for text-generation formats"))?;
+    let text_file = args
+        .text_file
+        .as_deref()
+        .ok_or_else(|| anyhow!("--text-file is required for text-generation formats"))?;
+    let (tokenizer, token_pool) = corpus.get_or_build(tokenizer_path, text_file, pool_limit)?;
+    if token_pool.len() < workload_summary.max_prompt_len() {
+        eprintln!(
+            "warning: token pool ({} tokens) is smaller than the longest prompt ({} tokens); \
+             synthetic content will repeat within a single request and may distort prefix-cache \
+             measurement. Use a larger --text-file corpus.",
+            token_pool.len(),
+            workload_summary.max_prompt_len(),
+        );
+    }
+    Ok((tokenizer, token_pool))
+}
+
+/// Tokens for the prefix-cache preflight that no measured prompt begins with.
+///
+/// The probe must span at least one whole block, because that is the
+/// granularity a server caches at. Blocks are usually tiny (vLLM defaults to
+/// 16), but a hybrid attention/SSM model sizes its attention block so the
+/// attention page covers the mamba page -- 1056 tokens for Qwen3.6-35B-A3B. A
+/// 512-token probe spans zero full blocks there, so the gate could never pass
+/// however the server was configured, and it would blame "prefix caching
+/// disabled" for what is really a probe too short to cache. 8k clears any block
+/// size in practice while staying bounded, so a long-context workload does not
+/// pay for two extra full-length prefills.
+fn cache_probe(workload: &ReplayWorkload, token_pool: &[u32]) -> Vec<u32> {
+    const PREFLIGHT_PROBE_TOKENS: usize = 8192;
+    if let ReplayWorkload::Sessions(sessions) = workload {
+        // Recorded prompts have no pool. The file read backwards has the right
+        // vocabulary and, unlike any stretch read forwards, is no prompt's prefix.
+        let recorded: Vec<u32> = sessions
+            .iter()
+            .flat_map(|(_, rounds)| rounds)
+            .rev()
+            .filter_map(|round| round.input_ids.as_ref())
+            .flat_map(|input_ids| input_ids.iter().rev())
+            .copied()
+            .take(PREFLIGHT_PROBE_TOKENS)
+            .collect();
+        if !recorded.is_empty() {
+            return recorded;
+        }
+    }
+    // Probe the TAIL of the pool: workload unit 0 seeds at offset 0, so a head
+    // probe would warm its first prompt and fabricate a cache hit there.
+    token_pool[token_pool.len().saturating_sub(PREFLIGHT_PROBE_TOKENS)..].to_vec()
 }
 
 async fn run_multimodal(
@@ -569,7 +606,33 @@ fn client_runtime_summary(sampled_global_queue_depth_peak: usize) -> ClientRunti
 
 #[cfg(test)]
 mod tests {
-    use super::global_shard_ordinal;
+    use super::{cache_probe, global_shard_ordinal};
+    use crate::schema::{InputFileFormat, InputFileSchema};
+    use crate::workload::{load_workload, ReplayWorkload};
+
+    #[test]
+    fn a_recorded_trace_is_probed_with_its_own_tokens_backwards() {
+        let schema =
+            InputFileSchema::new(InputFileFormat::TextGenerationSessionTokensV1, Vec::new())
+                .unwrap();
+        let trace = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/session_tokens_v1_example.jsonl"
+        );
+        let workload = load_workload(trace, &schema, Some(1)).unwrap();
+
+        let probe = cache_probe(&workload, &[]);
+
+        // Session "a" records tokens 1000..1160 in order.
+        assert_eq!(probe, (1000..1160).rev().collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn a_synthetic_trace_is_probed_with_the_tail_of_the_pool() {
+        let workload = ReplayWorkload::Sessions(Vec::new());
+        let pool: Vec<u32> = (0..10_000).collect();
+        assert_eq!(cache_probe(&workload, &pool), pool[10_000 - 8192..]);
+    }
 
     #[test]
     fn shard_local_ordinals_map_back_to_their_canonical_prompt_seeds() {

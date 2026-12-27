@@ -22,8 +22,9 @@ struct Request<'a> {
     max_tokens: usize,
     temperature: f64,
     stream: bool,
-    /// Always run decode to the trace's target length; synthetic prompts
-    /// otherwise emit EOS almost immediately and collapse the decode workload.
+    /// Run decode to the trace's target length: synthetic prompts otherwise
+    /// emit EOS almost immediately and collapse the decode workload. False when
+    /// the run takes that length as a limit.
     ignore_eos: bool,
     /// Echo the generated token ids (recent vLLM) so we carry the real output
     /// forward exactly. Older servers ignore this; we fall back to re-encoding
@@ -63,7 +64,7 @@ impl Backend for OpenAiCompletionsBackend {
             max_tokens: req.max_tokens,
             temperature: req.temperature,
             stream: req.stream,
-            ignore_eos: true,
+            ignore_eos: req.ignore_eos,
             return_token_ids: true,
             stream_options: req.stream.then_some(StreamOptions {
                 include_usage: true,

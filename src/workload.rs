@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::schema::format::text_generation::independent::{self, IndependentRequest};
 use crate::schema::format::text_generation::session::{self, SessionPlans};
+use crate::schema::format::text_generation::session_tokens;
 use crate::schema::{InputFileFormat, InputFileSchema, RequestFamily, TraceTag};
 use crate::schema::{Modality, OutputSpec, RequestSpec};
 use crate::util::reaches_context_limit;
@@ -45,6 +46,9 @@ pub(crate) fn load_workload(
         ),
         InputFileFormat::TextGenerationSessionExecutionV2 => {
             ReplayWorkload::Sessions(session::load(path, input_file_schema)?)
+        }
+        InputFileFormat::TextGenerationSessionTokensV1 => {
+            ReplayWorkload::Sessions(session_tokens::load(path)?)
         }
         InputFileFormat::MultimodalIndependentV1 => ReplayWorkload::MultimodalRequests(
             crate::schema::format::multimodal_independent::load(path)?,
@@ -526,6 +530,7 @@ mod tests {
             round_idx,
             prefix_len: 0,
             input_len: 1,
+            input_ids: None,
             output_len: 1,
             tool_wait_after_ms: 0.0,
             slo: Default::default(),
@@ -661,6 +666,7 @@ mod tests {
             round_idx: 3,
             prefix_len: 80,
             input_len: 10,
+            input_ids: None,
             output_len: 10,
             tool_wait_after_ms: 0.0,
             slo: Default::default(),

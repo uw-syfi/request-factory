@@ -125,6 +125,7 @@ impl GenerationClient {
             request_id: PREFLIGHT_REQUEST_ID,
             prompt: probe,
             max_tokens: 1,
+            ignore_eos: true,
             temperature: 0.0,
             stream: true,
         })?;

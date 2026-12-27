@@ -161,29 +161,38 @@ pub fn load(path: &str, declaration: &InputFileSchema) -> Result<SessionPlans> {
         speculative.push(declared);
     }
     validate(&rows).with_context(|| format!("{path} is not a canonical {SCHEMA_NAME} trace"))?;
+    Ok(group(
+        rows.into_iter()
+            .zip(slos)
+            .zip(priority)
+            .zip(speculative)
+            .map(|(((row, slo), priority), speculative)| SessionRound {
+                request_id: row.request_id,
+                session_id: row.session_id,
+                arrival_time: row.arrival_time_ms,
+                round_idx: row.round_idx,
+                prefix_len: row.prefix_len,
+                input_len: row.input_len,
+                input_ids: None,
+                output_len: row.output_len,
+                tool_wait_after_ms: row.tool_wait_after_ms,
+                slo,
+                priority,
+                speculative,
+            }),
+    ))
+}
+
+/// Collect validated rounds, contiguous by session, into plans in file order.
+pub(super) fn group(rounds: impl Iterator<Item = SessionRound>) -> SessionPlans {
     let mut sessions: SessionPlans = Vec::new();
-    for (((row, slo), priority), speculative) in
-        rows.into_iter().zip(slos).zip(priority).zip(speculative)
-    {
-        let round = SessionRound {
-            request_id: row.request_id,
-            session_id: row.session_id,
-            arrival_time: row.arrival_time_ms,
-            round_idx: row.round_idx,
-            prefix_len: row.prefix_len,
-            input_len: row.input_len,
-            output_len: row.output_len,
-            tool_wait_after_ms: row.tool_wait_after_ms,
-            slo,
-            priority,
-            speculative,
-        };
+    for round in rounds {
         match sessions.last_mut() {
             Some((session_id, rounds)) if *session_id == round.session_id => rounds.push(round),
             _ => sessions.push((round.session_id.clone(), vec![round])),
         }
     }
-    Ok(sessions)
+    sessions
 }
 
 /// One validated round in the session topology encoded by this format.
@@ -195,6 +204,12 @@ pub struct SessionRound {
     pub round_idx: usize,
     pub prefix_len: usize,
     pub input_len: usize,
+    /// The fresh tokens themselves, when the file carries them. `None` leaves
+    /// their content to the consumer, which only has to honour `input_len`.
+    ///
+    /// It also decides what `prefix_len` counts from: with recorded tokens the
+    /// previous round's *prompt*, without them the previous realized context.
+    pub input_ids: Option<Vec<u32>>,
     pub output_len: usize,
     pub tool_wait_after_ms: f64,
     pub slo: RequestSlo,
@@ -205,8 +220,15 @@ pub struct SessionRound {
 /// Sessions in file/replay order, each containing rounds in round order.
 pub type SessionPlans = Vec<(String, Vec<SessionRound>)>;
 
-/// Validate the canonical layout and the per-row invariants.
+/// Validate the canonical layout and the per-row invariants of a CSV file, whose
+/// header occupies line 1.
 pub fn validate(rows: &[ExecutionRow]) -> Result<()> {
+    validate_from_line(rows, 2)
+}
+
+/// [`validate`], for a file whose first row stands on `first_line`, so that an
+/// error names the right line with and without a header.
+pub(super) fn validate_from_line(rows: &[ExecutionRow], first_line: usize) -> Result<()> {
     if rows.is_empty() {
         bail!("trace has no rows");
     }
@@ -217,7 +239,7 @@ pub fn validate(rows: &[ExecutionRow]) -> Result<()> {
     // sessions the file does not contain.
     if rows[0].arrival_time_ms != 0.0 {
         bail!(
-            "line 2: the earliest arrival_time_ms is {}, expected 0 — a canonical trace \
+            "line {first_line}: the earliest arrival_time_ms is {}, expected 0 — a canonical trace \
              is rebased so its own first session arrives at the origin",
             rows[0].arrival_time_ms
         );
@@ -231,7 +253,7 @@ pub fn validate(rows: &[ExecutionRow]) -> Result<()> {
     let mut expected_round_idx = 0usize;
 
     for (index, row) in rows.iter().enumerate() {
-        let line = index + 2; // header occupies line 1
+        let line = index + first_line;
         if row.request_id.is_empty() {
             bail!("line {line}: request_id is empty");
         }

@@ -1,0 +1,19 @@
+# Recorded prompts, token for token: no corpus and no tokenizer.
+input:
+  trace: ../examples/session_tokens_v1_example.jsonl
+  format: text-generation-session-tokens-v1
+
+server:
+  backend: openai
+  base_url: http://127.0.0.1:8000/v1
+  model: served-model-name
+  temperature: 0
+
+replay:
+  arrival_mode: saturated
+  max_concurrency: 8
+  # The model ends its own answers; output_len is only the most it may say.
+  output_length: limit
+
+output:
+  directory: ../out/session-tokens-example

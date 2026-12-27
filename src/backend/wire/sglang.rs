@@ -35,8 +35,8 @@ struct Request<'a> {
 struct SamplingParams {
     max_new_tokens: usize,
     temperature: f64,
-    /// Always decode to the trace's target length; synthetic prompts otherwise
-    /// emit EOS immediately and collapse the workload.
+    /// Decode to the trace's target length: synthetic prompts otherwise emit EOS
+    /// immediately and collapse the workload. False when it is only a limit.
     ignore_eos: bool,
 }
 
@@ -58,6 +58,8 @@ struct MetaInfo {
     completion_tokens: Option<usize>,
     output_tokens: Option<usize>,
     cached_tokens: Option<usize>,
+    spec_num_proposed_drafts: Option<usize>,
+    spec_num_correct_drafts: Option<usize>,
     finish_reason: Option<FinishReason>,
 }
 
@@ -85,7 +87,7 @@ impl Backend for SglangTokensBackend {
             sampling_params: SamplingParams {
                 max_new_tokens: req.max_tokens,
                 temperature: req.temperature,
-                ignore_eos: true,
+                ignore_eos: req.ignore_eos,
             },
             stream: req.stream,
         })?)
@@ -112,6 +114,8 @@ impl Backend for SglangTokensBackend {
                     _ => None,
                 },
                 cached_prompt_tokens: meta.cached_tokens,
+                drafted_tokens: meta.spec_num_proposed_drafts,
+                accepted_draft_tokens: meta.spec_num_correct_drafts,
             });
             (finish_reason, usage)
         });
@@ -137,6 +141,7 @@ mod tests {
                 request_id: "req-1",
                 prompt: Prompt::Tokens(&[7, 8, 9]),
                 max_tokens: 16,
+                ignore_eos: true,
                 temperature: 0.0,
                 stream: true,
             })
@@ -159,6 +164,7 @@ mod tests {
             .parse_event(
                 br#"{"output_ids":[101,102],"meta_info":{
             "prompt_tokens":512,"completion_tokens":2,"cached_tokens":496,
+            "spec_num_proposed_drafts":6,"spec_num_correct_drafts":4,
             "finish_reason":{"type":"length"}}}"#,
             )
             .unwrap();
@@ -170,6 +176,8 @@ mod tests {
         assert_eq!(usage.completion_tokens, Some(2));
         assert_eq!(usage.cached_prompt_tokens, Some(496));
         assert_eq!(usage.total_tokens, Some(514));
+        assert_eq!(usage.drafted_tokens, Some(6));
+        assert_eq!(usage.accepted_draft_tokens, Some(4));
     }
 
     #[test]

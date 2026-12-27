@@ -26,6 +26,7 @@ pub use load_utils::ParsedIndependentRow;
 pub enum InputFileFormat {
     TextGenerationIndependent,
     TextGenerationSessionExecutionV2,
+    TextGenerationSessionTokensV1,
     ImageToTextIndependent,
     VideoToTextIndependent,
     AudioToTextIndependent,
@@ -41,6 +42,7 @@ impl InputFileFormat {
     pub const CHOICES: &'static [&'static str] = &[
         "text-generation-independent",
         "text-generation-session-execution-v2",
+        "text-generation-session-tokens-v1",
         "image-to-text-independent",
         "video-to-text-independent",
         "audio-to-text-independent",
@@ -56,6 +58,7 @@ impl InputFileFormat {
         Ok(match name {
             "text-generation-independent" => Self::TextGenerationIndependent,
             "text-generation-session-execution-v2" => Self::TextGenerationSessionExecutionV2,
+            "text-generation-session-tokens-v1" => Self::TextGenerationSessionTokensV1,
             "image-to-text-independent" => Self::ImageToTextIndependent,
             "video-to-text-independent" => Self::VideoToTextIndependent,
             "audio-to-text-independent" => Self::AudioToTextIndependent,
@@ -78,9 +81,9 @@ impl InputFileFormat {
 
     pub fn request_family(self) -> RequestFamily {
         match self {
-            Self::TextGenerationIndependent | Self::TextGenerationSessionExecutionV2 => {
-                RequestFamily::TextGeneration
-            }
+            Self::TextGenerationIndependent
+            | Self::TextGenerationSessionExecutionV2
+            | Self::TextGenerationSessionTokensV1 => RequestFamily::TextGeneration,
             Self::ImageToTextIndependent => RequestFamily::ImageToText,
             Self::VideoToTextIndependent => RequestFamily::VideoToText,
             Self::AudioToTextIndependent => RequestFamily::AudioToText,
@@ -105,18 +108,33 @@ impl InputFileFormat {
             Self::TextToSpeechIndependent => text_to_speech::COLUMNS,
             Self::ImageToVideoIndependent => image_to_video::COLUMNS,
             Self::OmniGenerationIndependent => omni_generation::COLUMNS,
-            // JSON Lines has no file-wide header. Its complete nested schema is
-            // RequestSpec and is validated record by record by its loader.
-            Self::MultimodalIndependentV1 => &[],
+            // JSON Lines has no file-wide header. Each format's loader owns its
+            // complete row type and validates it record by record.
+            Self::TextGenerationSessionTokensV1 | Self::MultimodalIndependentV1 => &[],
         }
     }
 
     pub fn has_session_topology(self) -> bool {
-        self == Self::TextGenerationSessionExecutionV2
+        matches!(
+            self,
+            Self::TextGenerationSessionExecutionV2 | Self::TextGenerationSessionTokensV1
+        )
     }
 
     pub fn is_json_lines(self) -> bool {
-        self == Self::MultimodalIndependentV1
+        matches!(
+            self,
+            Self::TextGenerationSessionTokensV1 | Self::MultimodalIndependentV1
+        )
+    }
+
+    /// Whether the file carries its own prompt content, so that a replay needs
+    /// neither a text corpus nor a tokenizer.
+    pub fn carries_content(self) -> bool {
+        matches!(
+            self,
+            Self::TextGenerationSessionTokensV1 | Self::MultimodalIndependentV1
+        )
     }
 }
 

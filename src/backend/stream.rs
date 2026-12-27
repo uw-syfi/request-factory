@@ -31,6 +31,8 @@ pub(super) struct UsageFold {
     pub(super) completion_tokens: Option<usize>,
     pub(super) total_tokens: Option<usize>,
     pub(super) cached_prompt_tokens: Option<usize>,
+    pub(super) drafted_tokens: Option<usize>,
+    pub(super) accepted_draft_tokens: Option<usize>,
 }
 
 /// What one response stream produced, and when.
@@ -161,6 +163,10 @@ impl StreamAccumulator {
             self.usage.cached_prompt_tokens = usage
                 .cached_prompt_tokens
                 .or(self.usage.cached_prompt_tokens);
+            self.usage.drafted_tokens = usage.drafted_tokens.or(self.usage.drafted_tokens);
+            self.usage.accepted_draft_tokens = usage
+                .accepted_draft_tokens
+                .or(self.usage.accepted_draft_tokens);
         }
 
         self.chunk_count += 1;
@@ -257,6 +263,8 @@ mod tests {
                 completion_tokens: completion,
                 total_tokens: None,
                 cached_prompt_tokens: cached,
+                drafted_tokens: None,
+                accepted_draft_tokens: None,
             }),
         }
     }

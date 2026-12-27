@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tokenizers::Tokenizer;
 use tokio::time::timeout;
 
-use crate::cli::{Args, BackendKind};
+use crate::cli::{Args, BackendKind, OutputLength};
 use crate::record::{GenerationOutcome, ServerUsageLog};
 use crate::util::{elapsed_ms, ratio, unix_seconds_now};
 
@@ -29,13 +29,14 @@ pub(crate) struct GenerationClient {
     tokenizer: Option<Arc<Tokenizer>>,
     pub(super) model: String,
     temperature: f64,
+    ignore_eos: bool,
     stream_idle_timeout_secs: u64,
     record_timeline: bool,
     pub(super) backend: Box<dyn Backend>,
 }
 
 impl GenerationClient {
-    pub(crate) fn new(args: &Args, tokenizer: Arc<Tokenizer>) -> Result<Self> {
+    pub(crate) fn new(args: &Args, tokenizer: Option<Arc<Tokenizer>>) -> Result<Self> {
         let backend = build_backend(args.backend, super::dialect_for(&args.dialect)?);
         let endpoint = format!(
             "{}{}",
@@ -50,9 +51,10 @@ impl GenerationClient {
         Ok(Self {
             endpoint,
             client,
-            tokenizer: Some(tokenizer),
+            tokenizer,
             model: args.model.clone(),
             temperature: args.temperature,
+            ignore_eos: args.output_length == OutputLength::Exact,
             stream_idle_timeout_secs: args.stream_idle_timeout_secs,
             record_timeline: args.timeline,
             backend,
@@ -77,6 +79,7 @@ impl GenerationClient {
             tokenizer: None,
             model: args.model.clone(),
             temperature: args.temperature,
+            ignore_eos: args.output_length == OutputLength::Exact,
             stream_idle_timeout_secs: args.stream_idle_timeout_secs,
             record_timeline: args.timeline,
             backend,
@@ -99,6 +102,7 @@ impl GenerationClient {
             request_id: &request_id,
             prompt,
             max_tokens,
+            ignore_eos: self.ignore_eos,
             temperature: self.temperature,
             stream: true,
         }) {
@@ -230,6 +234,8 @@ impl GenerationClient {
             cached_prompt_tokens: server.cached_prompt_tokens,
             uncached_prompt_tokens: server_uncached_prompt_tokens,
             prefix_hit_rate: server_prefix_hit_rate,
+            drafted_tokens: server.drafted_tokens,
+            accepted_draft_tokens: server.accepted_draft_tokens,
         });
 
         GenerationResult {

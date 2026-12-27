@@ -49,6 +49,7 @@ output:
     ("task", "filename"),
     [
         ("run", "run.example.yaml"),
+        ("run", "session-tokens.example.yaml"),
         ("run", "food101.example.yaml"),
         ("run", "multimodal-surfaces.example.yaml"),
         ("run", "realtime.example.yaml"),
@@ -312,7 +313,7 @@ output:
 """,
         "with-corpus.yaml",
     )
-    with pytest.raises(ConfigError, match="text-replay-only"):
+    with pytest.raises(ConfigError, match="corpus supplies synthetic prompts"):
         load_task_config("run", with_corpus)
 
     wrong_backend = write_config(
@@ -331,6 +332,38 @@ output:
     )
     with pytest.raises(ConfigError, match="requires server.backend one of"):
         load_task_config("run", wrong_backend)
+
+
+def test_recorded_tokens_need_no_corpus_and_refuse_one(tmp_path: Path) -> None:
+    text = """
+input:
+  trace: sessions.jsonl
+  format: text-generation-session-tokens-v1
+server:
+  model: model
+replay:
+  output_length: limit
+output:
+  directory: out
+"""
+    spec = load_task_config("run", write_config(tmp_path, text))
+    assert "--text-file" not in spec.arguments
+    assert "--tokenizer" not in spec.arguments
+    assert "--output-artifact-dir" not in spec.arguments
+    assert spec.arguments[spec.arguments.index("--output-length") + 1] == "limit"
+
+    corpus = "corpus:\n  text_file: corpus.txt\n  tokenizer: tokenizer.json\n"
+    with pytest.raises(ConfigError, match="must be omitted"):
+        load_task_config("run", write_config(tmp_path, text + corpus, "corpus.yaml"))
+
+
+def test_output_length_defaults_to_exact_and_is_validated(tmp_path: Path) -> None:
+    spec = load_task_config("run", write_config(tmp_path, minimal_run_yaml()))
+    assert spec.arguments[spec.arguments.index("--output-length") + 1] == "exact"
+
+    text = minimal_run_yaml().replace("  dry_run: false", "  output_length: about")
+    with pytest.raises(ConfigError, match="'exact' or 'limit'"):
+        load_task_config("run", write_config(tmp_path, text, "bad.yaml"))
 
 
 def test_text_run_still_requires_corpus(tmp_path: Path) -> None:

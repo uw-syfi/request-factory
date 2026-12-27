@@ -35,6 +35,12 @@ MULTIMODAL_BACKENDS = frozenset(
     }
 )
 
+# Formats whose files hold the prompts themselves, so no corpus is drawn from.
+# Kept in lockstep with InputFileFormat::carries_content.
+FORMATS_WITH_CONTENT = frozenset(
+    {"text-generation-session-tokens-v1", "multimodal-independent-v1"}
+)
+
 KNOWN_DIALECTS = frozenset(
     {"openai", "vllm", "vllm-omni", "sglang-omni", "mstar", "dynamo"}
 )
@@ -281,6 +287,7 @@ def _build_common_run_arguments(
         {
             "arrival_mode",
             "rate",
+            "output_length",
             "max_items",
             "max_concurrency",
             "processes",
@@ -329,11 +336,16 @@ def _build_common_run_arguments(
             f"server.dialect must be one of {sorted(KNOWN_DIALECTS)}, got {dialect!r}"
         )
     is_multimodal = input_format == "multimodal-independent-v1"
+    carries_content = input_format in FORMATS_WITH_CONTENT
+    if carries_content and corpus:
+        raise ConfigError(
+            f"corpus supplies synthetic prompts and must be omitted for {input_format}, "
+            "whose file holds the prompts"
+        )
+    output_length = _optional_string(replay, "output_length", "replay", "exact")
+    if output_length not in {"exact", "limit"}:
+        raise ConfigError("replay.output_length must be 'exact' or 'limit'")
     if is_multimodal:
-        if corpus:
-            raise ConfigError(
-                "corpus is text-replay-only and must be omitted for multimodal-independent-v1"
-            )
         if backend not in MULTIMODAL_BACKENDS:
             raise ConfigError(
                 "multimodal-independent-v1 requires server.backend one of "
@@ -343,7 +355,7 @@ def _build_common_run_arguments(
             raise ConfigError(
                 "replay.context is text-replay-only and must be omitted for multimodal-independent-v1"
             )
-    elif not corpus:
+    elif not corpus and not carries_content:
         raise ConfigError("required 'corpus' must be a mapping for text replay")
 
     arguments = [
@@ -363,6 +375,8 @@ def _build_common_run_arguments(
         str(_optional_number(server, "temperature", "server", 0.0)),
         "--arrival-mode",
         _optional_string(replay, "arrival_mode", "replay", "trace-timed"),
+        "--output-length",
+        output_length,
         "--stream-idle-timeout-secs",
         str(
             _optional_integer(
@@ -386,7 +400,7 @@ def _build_common_run_arguments(
         "--timeline-path",
         str(paths["timeline"]),
     ]
-    if not is_multimodal:
+    if not carries_content:
         text_file = _resolve_path(
             _required_string(corpus, "text_file", "corpus"), config_path
         )
@@ -399,7 +413,7 @@ def _build_common_run_arguments(
             "--tokenizer",
             tokenizer,
         ]
-    else:
+    if is_multimodal:
         arguments.extend(["--output-artifact-dir", str(paths["artifacts"])])
     if tags:
         arguments.extend(["--trace-tags", ",".join(tags)])

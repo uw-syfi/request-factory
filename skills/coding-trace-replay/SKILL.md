@@ -87,7 +87,10 @@ Use the blocks in `configs/run.example.yaml` and `configs/sweep.example.yaml`:
 
 One file has one `InputFileFormat`; request family cannot vary by row. Use
 `text-generation-session-execution-v2` for canonical closed-loop rounds and
-`text-generation-independent` for standalone requests.
+`text-generation-independent` for standalone requests. When the words decide the
+result (speculative decoding, natural answer lengths), use
+`text-generation-session-tokens-v1` with `replay.output_length: limit` and no
+`corpus`: past its natural end a model repeats itself, which flatters guesses.
 
 Keep arrival and capacity separate:
 
@@ -134,7 +137,9 @@ execution in `tmux`, and clean up only that owned process after the run.
 5. Read the final panel, then inspect machine-readable artifacts before making
    claims. Use `terminal.log` for complete engine diagnostics.
 
-The runner replaces private prompt text with synthetic token IDs. Say it
+With a length-only format the runner replaces private prompt text with synthetic
+token IDs; a token-id trace holds the text itself, so treat it as private. Of a
+length-only run, say it
 replays workload shapes—lengths, arrivals, session ordering, prefixes, and tool
 waits—not original prompts or answers.
 
