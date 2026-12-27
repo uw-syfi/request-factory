@@ -536,6 +536,7 @@ mod tests {
             slo: Default::default(),
             priority: Default::default(),
             speculative: Default::default(),
+            shared_prefix: None,
         }
     }
 
@@ -672,6 +673,7 @@ mod tests {
             slo: Default::default(),
             priority: Default::default(),
             speculative: Default::default(),
+            shared_prefix: None,
         };
         let sessions: SessionPlans = vec![("session".to_string(), vec![step])];
 

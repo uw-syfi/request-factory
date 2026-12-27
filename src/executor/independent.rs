@@ -22,17 +22,15 @@ pub(crate) async fn run_independent_request(
     request: IndependentRequest,
 ) {
     let arrival_release_lag_ms = wait_for_arrival(&state, request.arrival_time).await;
-    let mut token_provider = match TokenProvider::new(
-        state.token_pool.clone(),
-        request_ordinal.wrapping_mul(9_973),
-    ) {
-        Ok(provider) => provider,
-        Err(err) => {
-            eprintln!("request {}: {err}", request.id);
-            state.common.stats.record_unit_done();
-            return;
-        }
-    };
+    let mut token_provider =
+        match TokenProvider::for_unit(state.token_pool.clone(), request_ordinal) {
+            Ok(provider) => provider,
+            Err(err) => {
+                eprintln!("request {}: {err}", request.id);
+                state.common.stats.record_unit_done();
+                return;
+            }
+        };
     let prompt_ids = token_provider.take(request.input_len);
     let prompt_len = prompt_ids.len();
     let prompt = Prompt::Tokens(&prompt_ids);

@@ -7,18 +7,24 @@
 //! `previous_context[..prefix_len] + fresh(input_len)`. Everything that used to
 //! be a runtime knob now happened upstream and is recorded in the manifest.
 //!
+//! The previous context of a first round is empty, unless the file carries the
+//! `shared_prefix` tag: then it is the stream that the round names, the same
+//! tokens for every session that names it.
+//!
 //! The layout is strict on purpose. Row order carries meaning (it is the
 //! release order, and the tie-break under equal arrivals), so it is validated
 //! rather than re-derived, and a consumer must never re-sort by identifier.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::schema::tag::{RequestPriority, RequestSlo, RequestSpeculative};
+use crate::schema::tag::{
+    RequestPriority, RequestSharedPrefix, RequestSlo, RequestSpeculative, SharedPrefix,
+};
 use crate::schema::{InputFileSchema, TraceTag};
 
 /// Schema name recorded in the manifest and named on the command line. Consumers
@@ -117,18 +123,19 @@ pub fn load(path: &str, declaration: &InputFileSchema) -> Result<SessionPlans> {
     let reads_slo = declaration.carries(TraceTag::Slo);
     let reads_priority = declaration.carries(TraceTag::Priority);
     let reads_speculative = declaration.carries(TraceTag::Speculative);
+    let reads_shared_prefix = declaration.carries(TraceTag::SharedPrefix);
     let mut rows: Vec<ExecutionRow> = Vec::new();
     let mut slos: Vec<RequestSlo> = Vec::new();
     let mut priority: Vec<RequestPriority> = Vec::new();
     let mut speculative: Vec<RequestSpeculative> = Vec::new();
+    let mut shared_prefixes: Vec<Option<SharedPrefix>> = Vec::new();
+    let mut shared_prefix_ordinals: HashMap<String, usize> = HashMap::new();
     for (index, record) in reader.records().enumerate() {
         let line = index + 2; // the header occupies line 1
         let record = record.with_context(|| format!("{path}: failed to read line {line}"))?;
-        rows.push(
-            record
-                .deserialize(Some(&headers))
-                .context("failed to parse a session-execution-v2 row")?,
-        );
+        let row: ExecutionRow = record
+            .deserialize(Some(&headers))
+            .context("failed to parse a session-execution-v2 row")?;
         let slo = if reads_slo {
             let declared: RequestSlo = record
                 .deserialize(Some(&headers))
@@ -159,27 +166,51 @@ pub fn load(path: &str, declaration: &InputFileSchema) -> Result<SessionPlans> {
             RequestSpeculative::default()
         };
         speculative.push(declared);
+        let declared = if reads_shared_prefix {
+            let declared: RequestSharedPrefix = record
+                .deserialize(Some(&headers))
+                .context("failed to parse a session-execution-v2 row")?;
+            declared.validate(
+                row.round_idx,
+                row.prefix_len,
+                &format!("{path} line {line}"),
+            )?;
+            declared
+        } else {
+            RequestSharedPrefix::default()
+        };
+        shared_prefixes.push(declared.shared_prefix.map(|name| {
+            let next = shared_prefix_ordinals.len();
+            let ordinal = *shared_prefix_ordinals.entry(name.clone()).or_insert(next);
+            SharedPrefix { name, ordinal }
+        }));
+        rows.push(row);
     }
-    validate(&rows).with_context(|| format!("{path} is not a canonical {SCHEMA_NAME} trace"))?;
+    validate_from_line(&rows, &shared_prefixes, 2)
+        .with_context(|| format!("{path} is not a canonical {SCHEMA_NAME} trace"))?;
     Ok(group(
         rows.into_iter()
             .zip(slos)
             .zip(priority)
             .zip(speculative)
-            .map(|(((row, slo), priority), speculative)| SessionRound {
-                request_id: row.request_id,
-                session_id: row.session_id,
-                arrival_time: row.arrival_time_ms,
-                round_idx: row.round_idx,
-                prefix_len: row.prefix_len,
-                input_len: row.input_len,
-                input_ids: None,
-                output_len: row.output_len,
-                tool_wait_after_ms: row.tool_wait_after_ms,
-                slo,
-                priority,
-                speculative,
-            }),
+            .zip(shared_prefixes)
+            .map(
+                |((((row, slo), priority), speculative), shared_prefix)| SessionRound {
+                    request_id: row.request_id,
+                    session_id: row.session_id,
+                    arrival_time: row.arrival_time_ms,
+                    round_idx: row.round_idx,
+                    prefix_len: row.prefix_len,
+                    input_len: row.input_len,
+                    input_ids: None,
+                    output_len: row.output_len,
+                    tool_wait_after_ms: row.tool_wait_after_ms,
+                    slo,
+                    priority,
+                    speculative,
+                    shared_prefix,
+                },
+            ),
     ))
 }
 
@@ -215,6 +246,9 @@ pub struct SessionRound {
     pub slo: RequestSlo,
     pub priority: RequestPriority,
     pub speculative: RequestSpeculative,
+    /// The stream a first round's `prefix_len` counts from, when the file names
+    /// one. Always `None` on later rounds.
+    pub shared_prefix: Option<SharedPrefix>,
 }
 
 /// Sessions in file/replay order, each containing rounds in round order.
@@ -223,12 +257,17 @@ pub type SessionPlans = Vec<(String, Vec<SessionRound>)>;
 /// Validate the canonical layout and the per-row invariants of a CSV file, whose
 /// header occupies line 1.
 pub fn validate(rows: &[ExecutionRow]) -> Result<()> {
-    validate_from_line(rows, 2)
+    validate_from_line(rows, &[], 2)
 }
 
 /// [`validate`], for a file whose first row stands on `first_line`, so that an
-/// error names the right line with and without a header.
-pub(super) fn validate_from_line(rows: &[ExecutionRow], first_line: usize) -> Result<()> {
+/// error names the right line with and without a header. `shared_prefixes` is
+/// parallel to `rows`, or empty for a file that cannot name any.
+pub(super) fn validate_from_line(
+    rows: &[ExecutionRow],
+    shared_prefixes: &[Option<SharedPrefix>],
+    first_line: usize,
+) -> Result<()> {
     if rows.is_empty() {
         bail!("trace has no rows");
     }
@@ -310,10 +349,12 @@ pub(super) fn validate_from_line(rows: &[ExecutionRow], first_line: usize) -> Re
                     row.round_idx
                 );
             }
-            if row.prefix_len != 0 {
+            let names_a_stream = shared_prefixes.get(index).is_some_and(Option::is_some);
+            if row.prefix_len != 0 && !names_a_stream {
                 bail!(
                     "line {line}: round 0 of session {:?} declares prefix_len {}, but a \
-                     session's first round has no previous context to copy from",
+                     session's first round has no previous context to copy from and this one \
+                     names no shared_prefix",
                     row.session_id,
                     row.prefix_len
                 );
@@ -482,6 +523,77 @@ mod tests {
         std::fs::remove_file(path).ok();
 
         assert_eq!(sessions[0].1[0].speculative.accept_rate, Some(0.75));
+    }
+
+    fn load_shared(name: &str, rows: &str) -> Result<SessionPlans> {
+        let path = std::env::temp_dir().join(format!(
+            "req_frontend_session_shared_prefix_{name}_{}.csv",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            format!("{},shared_prefix\n{rows}", COLUMNS.join(",")),
+        )
+        .unwrap();
+        let input_file_schema = InputFileSchema::new(
+            crate::schema::InputFileFormat::TextGenerationSessionExecutionV2,
+            vec![TraceTag::SharedPrefix],
+        )
+        .unwrap();
+        let loaded = load(path.to_str().unwrap(), &input_file_schema);
+        std::fs::remove_file(path).ok();
+        loaded
+    }
+
+    #[test]
+    fn a_first_round_may_copy_its_prefix_from_a_named_stream() {
+        let sessions = load_shared(
+            "named",
+            "session_a_round_000000,a,0,0,12,4,4,0,x\n\
+             session_a_round_000001,a,1,0,20,4,4,0,\n\
+             session_b_round_000000,b,0,0,0,16,4,0,\n\
+             session_c_round_000000,c,0,0,8,4,4,0,y\n\
+             session_d_round_000000,d,0,0,6,4,4,0,x\n",
+        )
+        .unwrap();
+
+        let first_rounds: Vec<_> = sessions
+            .iter()
+            .map(|(_, rounds)| {
+                let shared = rounds[0].shared_prefix.as_ref();
+                shared.map(|shared| (shared.name.as_str(), shared.ordinal))
+            })
+            .collect();
+        assert_eq!(
+            first_rounds,
+            [Some(("x", 0)), None, Some(("y", 1)), Some(("x", 0))]
+        );
+        assert_eq!(sessions[0].1[1].shared_prefix, None);
+    }
+
+    #[test]
+    fn a_shared_prefix_that_its_row_cannot_use_is_rejected() {
+        for (case, rows, expected) in [
+            (
+                "unnamed",
+                "session_a_round_000000,a,0,0,12,4,4,0,\n",
+                "no previous context",
+            ),
+            (
+                "empty",
+                "session_a_round_000000,a,0,0,0,4,4,0,x\n",
+                "shares nothing",
+            ),
+            (
+                "later",
+                "session_a_round_000000,a,0,0,0,4,4,0,\n\
+                 session_a_round_000001,a,1,0,8,4,4,0,x\n",
+                "only a session's first round",
+            ),
+        ] {
+            let error = format!("{:#}", load_shared(case, rows).unwrap_err());
+            assert!(error.contains(expected), "{case}: {error}");
+        }
     }
 
     #[test]

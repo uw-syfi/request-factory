@@ -8,11 +8,25 @@ use tokenizers::Tokenizer;
 
 use crate::schema::format::text_generation::session::SessionRound;
 
+/// Distance in the pool between the starts of two consecutive streams.
+const STREAM_STRIDE: usize = 9_973;
+
 /// Cursor over a shared synthetic token pool. Each session seeds at a distinct
 /// offset so replayed prompts are not byte-identical across sessions.
 pub(crate) struct TokenProvider {
     pool: Arc<Vec<u32>>,
     cursor: usize,
+}
+
+/// The first `len` tokens of a named stream.
+///
+/// Read backwards from the pool's end. Sessions read forwards and wrap, so any
+/// forward start would sooner or later meet a session's own text, and one prompt
+/// would hold the same content twice; read backwards, none of it recurs.
+fn shared_stream(pool: &[u32], ordinal: usize, len: usize) -> Vec<u32> {
+    let skipped = ordinal.wrapping_mul(STREAM_STRIDE) % pool.len();
+    let backwards = pool.iter().rev().cycle().skip(skipped);
+    backwards.take(len).copied().collect()
 }
 
 impl TokenProvider {
@@ -24,6 +38,11 @@ impl TokenProvider {
             cursor: seed_offset % pool.len(),
             pool,
         })
+    }
+
+    /// The stream of one workload unit, by its place in the file.
+    pub(crate) fn for_unit(pool: Arc<Vec<u32>>, unit_ordinal: usize) -> Result<Self> {
+        Self::new(pool, unit_ordinal.wrapping_mul(STREAM_STRIDE))
     }
 
     pub(crate) fn take(&mut self, len: usize) -> Vec<u32> {
@@ -67,10 +86,17 @@ pub(crate) struct PromptBuild {
 
 impl PromptBuilder {
     /// For sessions that declare lengths and leave the words to this client.
-    pub(crate) fn synthetic(token_provider: TokenProvider) -> Self {
+    ///
+    /// A shared opening is the context a session starts from, so its first round
+    /// copies a prefix by the same rule as every later one.
+    pub(crate) fn synthetic(token_provider: TokenProvider, first: Option<&SessionRound>) -> Self {
+        let context_tokens = first
+            .and_then(|step| Some((step.shared_prefix.as_ref()?, step.prefix_len)))
+            .map(|(shared, len)| shared_stream(&token_provider.pool, shared.ordinal, len))
+            .unwrap_or_default();
         Self {
             token_provider: Some(token_provider),
-            context_tokens: Vec::new(),
+            context_tokens,
         }
     }
 
@@ -271,6 +297,7 @@ pub(crate) fn build_token_pool(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::SharedPrefix;
 
     #[test]
     fn a_repo_id_that_is_really_a_path_is_rejected_before_any_request() {
@@ -316,12 +343,13 @@ mod tests {
             slo: Default::default(),
             priority: Default::default(),
             speculative: Default::default(),
+            shared_prefix: None,
         }
     }
 
     fn builder(pool_len: usize) -> PromptBuilder {
         let pool = Arc::new((0..pool_len as u32).collect());
-        PromptBuilder::synthetic(TokenProvider::new(pool, 0).unwrap())
+        PromptBuilder::synthetic(TokenProvider::new(pool, 0).unwrap(), None)
     }
 
     // How a trace's split was chosen is covered by `tracegen`'s policy tests.
@@ -344,6 +372,70 @@ mod tests {
         assert_eq!(second.derived_prefix_len, 6);
         assert_eq!(second.derived_append_len, 2);
         assert_eq!(second.prefix_shortfall_len, 0);
+    }
+
+    fn first_prompt(
+        pool: &Arc<Vec<u32>>,
+        session_ordinal: usize,
+        shared: Option<(usize, usize)>,
+    ) -> PromptBuild {
+        let mut first = step(shared.map_or(0, |(_, len)| len), 300, 2);
+        first.shared_prefix = shared.map(|(ordinal, _)| SharedPrefix {
+            name: ordinal.to_string(),
+            ordinal,
+        });
+        let own = TokenProvider::for_unit(pool.clone(), session_ordinal).unwrap();
+        PromptBuilder::synthetic(own, Some(&first)).build_prompt(&first)
+    }
+
+    fn common_beginning(a: &PromptBuild, b: &PromptBuild) -> usize {
+        let pairs = a.prompt_ids.iter().zip(&b.prompt_ids);
+        pairs.take_while(|(a, b)| a == b).count()
+    }
+
+    #[test]
+    fn sessions_of_one_name_share_the_shorter_of_their_two_prefixes() {
+        let pool = Arc::new((0..200_000).collect());
+        let long = first_prompt(&pool, 0, Some((0, 500)));
+        let short = first_prompt(&pool, 1, Some((0, 200)));
+
+        assert_eq!(common_beginning(&long, &short), 200);
+        assert_eq!(short.derived_prefix_len, 200);
+        assert_eq!(short.derived_append_len, 300);
+        assert_eq!(short.prefix_shortfall_len, 0);
+        // The tag moves no other token: what follows is the session's own text.
+        let untagged = first_prompt(&pool, 1, None);
+        assert_eq!(short.prompt_ids[200..], untagged.prompt_ids);
+    }
+
+    #[test]
+    fn no_two_names_or_sessions_begin_alike() {
+        // Small enough that every stream wraps, which is where starts could meet.
+        let pool = Arc::new((0..50_021).collect());
+        let mut openings: Vec<_> = (0..40).map(|k| first_prompt(&pool, k, None)).collect();
+        openings.extend((0..40).map(|name| first_prompt(&pool, name, Some((name, 500)))));
+
+        for (index, a) in openings.iter().enumerate() {
+            for b in &openings[..index] {
+                assert_eq!(common_beginning(a, b), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_opening_never_recurs_inside_the_prompt_that_uses_it() {
+        let pool = Arc::new((0..50_021).collect());
+        let mut long = step(20_000, 25_000, 2);
+        long.shared_prefix = Some(SharedPrefix {
+            name: "x".to_string(),
+            ordinal: 0,
+        });
+        // This session's own text runs over the very stretch the name reads.
+        let own = TokenProvider::for_unit(pool, 3).unwrap();
+        let prompt = PromptBuilder::synthetic(own, Some(&long)).build_prompt(&long);
+
+        let pairs: std::collections::HashSet<_> = prompt.prompt_ids.windows(2).collect();
+        assert_eq!(pairs.len(), prompt.prompt_ids.len() - 1);
     }
 
     #[test]

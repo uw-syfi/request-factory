@@ -219,7 +219,8 @@ and then validates whole-file structure:
 
 - rows for one session are contiguous;
 - `round_idx` starts at zero and is consecutive;
-- round zero declares no prefix;
+- round zero declares no prefix, unless the `shared_prefix` tag names the stream
+  it is copied from;
 - every round in a session has the same arrival;
 - session blocks are ordered by arrival;
 - request ids are unique.
@@ -396,6 +397,14 @@ next context instead of inventing output. `prefix_len` is the planned reusable
 prefix; it does not assert that the server hit its cache. Server-reported cached
 prompt tokens are recorded separately.
 
+The context before round zero is empty, or, under the `shared_prefix` tag, the
+stream the round names. The loader numbers the names over the whole file, so an
+item limit or a shard never changes what a name means. A named stream is read
+backwards from the end of the pool while units read forwards from their own
+offsets: no prompt then holds the same content twice, and names and units do not
+begin alike. The first session of a name plans a prefix that no server can have
+yet; the plan is reported as declared, and the observed side shows the miss.
+
 `synthetic.rs` is the counterpart of `tokens.rs` for media: where the text path
 materializes token ids from a corpus, this materializes image, audio and video
 bytes from a declared shape. Both run before the replay clock starts, and both
@@ -510,6 +519,7 @@ slo         → ttft_slo_ms, tpot_slo_ms, e2e_slo_ms
 priority    → priority
 session     → session-related columns for the native independent layout
 speculative → accept_rate
+shared_prefix → shared_prefix (session-execution files only)
 ```
 
 They do not imply one another. Priority is a scheduling hint, not an SLO, and

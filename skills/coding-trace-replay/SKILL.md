@@ -159,7 +159,8 @@ Distinguish these values:
 - manifest `folded_prefix_tokens`: generation-time source correction;
 - JSONL `prefix_shortfall_tokens`: runtime context missing after an earlier
   short or failed round;
-- planned `prefix_len`: cache-eligible context, not proof of a cache hit;
+- planned `prefix_len`: cache-eligible context, not proof of a cache hit; under
+  the `shared_prefix` tag the first session of each name always misses it;
 - server `cached_prompt_tokens`: observed cache reuse.
 
 The timeline is one row per streamed event, not one row per token. Check

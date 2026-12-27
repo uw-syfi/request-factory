@@ -1,5 +1,6 @@
 mod priority;
 mod session;
+mod shared_prefix;
 mod slo;
 mod speculative;
 
@@ -14,10 +15,12 @@ pub enum TraceTag {
     Slo,
     Priority,
     Speculative,
+    SharedPrefix,
 }
 
 impl TraceTag {
-    pub const CHOICES: &'static [&'static str] = &["session", "slo", "priority", "speculative"];
+    pub const CHOICES: &'static [&'static str] =
+        &["session", "slo", "priority", "speculative", "shared_prefix"];
 
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
@@ -25,6 +28,7 @@ impl TraceTag {
             "slo" => Self::Slo,
             "priority" => Self::Priority,
             "speculative" => Self::Speculative,
+            "shared_prefix" => Self::SharedPrefix,
             other => bail!(
                 "unknown trace tag {other:?} (expected one of {:?})",
                 Self::CHOICES
@@ -42,12 +46,14 @@ impl TraceTag {
             Self::Slo => &["ttft_slo_ms", "tpot_slo_ms", "e2e_slo_ms"],
             Self::Priority => &["priority"],
             Self::Speculative => &["accept_rate"],
+            Self::SharedPrefix => &["shared_prefix"],
         }
     }
 
     pub fn applies_to(self, request_family: RequestFamily) -> bool {
         match self {
             Self::Session | Self::Slo | Self::Priority => true,
+            Self::SharedPrefix => matches!(request_family, RequestFamily::TextGeneration),
             Self::Speculative => matches!(
                 request_family,
                 RequestFamily::TextGeneration
@@ -62,5 +68,19 @@ impl TraceTag {
 
 pub use priority::{RequestPriority, DEFAULT_PRIORITY};
 pub use session::RequestSession;
+pub use shared_prefix::{RequestSharedPrefix, SharedPrefix};
 pub use slo::RequestSlo;
 pub use speculative::{DecodingStrategy, RequestSpeculative};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `name()` indexes `CHOICES` by discriminant, which the compiler cannot check.
+    #[test]
+    fn every_tag_name_round_trips() {
+        for name in TraceTag::CHOICES {
+            assert_eq!(TraceTag::parse(name).unwrap().name(), *name);
+        }
+    }
+}

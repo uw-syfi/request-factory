@@ -61,7 +61,8 @@ pub struct Args {
     pub input_file_format: String,
 
     /// Orthogonal declarations this file carries, comma-separated: `slo` adds
-    /// per-request TTFT/TPOT/E2E bounds; `priority` adds scheduling priority.
+    /// per-request TTFT/TPOT/E2E bounds; `priority` adds scheduling priority;
+    /// `shared_prefix` names the stream a session's first round begins with.
     ///
     /// A tag is how a trace says it carries more than its format's own columns.
     /// Undeclared extra columns are an error, not something to ignore: a column
