@@ -373,6 +373,8 @@ mod tests {
                 completion_tokens: Some(2),
                 total_tokens: None,
                 cached_prompt_tokens: Some(496),
+                drafted_tokens: None,
+                accepted_draft_tokens: None,
             }
         );
         assert_eq!(fold.usage_event_count, 2);
