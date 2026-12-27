@@ -187,7 +187,7 @@ session loader 先把一行解码为 `ExecutionRow`，再合并 tags，随后验
 
 - 同一 session 的 rows 连续；
 - `round_idx` 从 0 连续递增；
-- round 0 没有 prefix；
+- round 0 没有 prefix，除非 `shared_prefix` tag 指明了它所复制的 stream；
 - 同一 session 的 arrival 一致；
 - session blocks 按 arrival 排列；
 - request id 唯一。
@@ -343,6 +343,12 @@ round 完成后，builder 优先携带 server 返回的真实 output token ids�
 output。`prefix_len` 表示计划中可复用的 prefix，不保证 server 实际命中；真实 cached
 prompt tokens 由 backend usage 单独记录。
 
+round 0 之前的 context 为空；声明 `shared_prefix` tag 时，则是该 round 指名的 stream。
+loader 在整个文件上给名字编号，因此 item limit 和 shard 不会改变名字的含义。命名 stream
+从 pool 末尾反向读取，而各 unit 从自己的 offset 正向读取：同一 prompt 不会出现重复内容，
+名字与 unit 的开头也不会相同。每个名字的第一个 session 所计划的 prefix 在 server 上还不
+存在；计划值照声明报告，未命中体现在实际观测值里。
+
 ## 9. `backend/` 统一不同 serving 协议
 
 executor 只提交 backend-neutral 的：
@@ -433,6 +439,7 @@ slo         → ttft_slo_ms, tpot_slo_ms, e2e_slo_ms
 priority    → priority
 session     → native independent layout 的 session-related columns
 speculative → accept_rate
+shared_prefix → shared_prefix（仅限 session-execution 文件）
 ```
 
 它们互不替代。特别地，priority 是 scheduling hint，不属于 SLO；SLO 的三个 metric 也逐

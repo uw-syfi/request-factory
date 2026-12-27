@@ -20,5 +20,6 @@ pub use request::{
     RequestSpec, SyntheticMedia,
 };
 pub use tag::{
-    DecodingStrategy, RequestPriority, RequestSession, RequestSlo, RequestSpeculative, TraceTag,
+    DecodingStrategy, RequestPriority, RequestSession, RequestSharedPrefix, RequestSlo,
+    RequestSpeculative, SharedPrefix, TraceTag,
 };

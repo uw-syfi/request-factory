@@ -81,9 +81,9 @@ not a feature.
 **A file declares one complete format.** `--input-file-format` /`input.format`
 names a *family + layout* pair (e.g. `text-generation-session-execution-v2`).
 `RequestFamily` is derived from the format, never inferred from CSV headers and
-never varying by row. Tags (`slo`, `priority`, `session`, `speculative`) are
-orthogonal column bundles added on top. Each format module under
-`src/schema/format/` owns its `COLUMNS`, row type, per-row validation, and
+never varying by row. Tags (`slo`, `priority`, `session`, `speculative`,
+`shared_prefix`) are orthogonal column bundles added on top. Each format module
+under `src/schema/format/` owns its `COLUMNS`, row type, per-row validation, and
 `load`; `format/load_utils.rs` holds only mechanical CSV work and must not grow
 family knowledge or a generic request union.
 

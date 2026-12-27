@@ -28,11 +28,8 @@ pub(crate) async fn run_session(
     let mut prompt_builder = if steps.iter().all(|step| step.input_ids.is_some()) {
         PromptBuilder::recorded()
     } else {
-        match TokenProvider::new(
-            state.token_pool.clone(),
-            session_ordinal.wrapping_mul(9_973),
-        ) {
-            Ok(provider) => PromptBuilder::synthetic(provider),
+        match TokenProvider::for_unit(state.token_pool.clone(), session_ordinal) {
+            Ok(provider) => PromptBuilder::synthetic(provider, steps.first()),
             Err(err) => {
                 eprintln!("session {session_id}: {err}");
                 state.common.stats.record_unit_done();

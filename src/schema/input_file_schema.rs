@@ -32,6 +32,13 @@ impl InputFileSchema {
                     input_file_format.name(),
                 );
             }
+            if tag == TraceTag::SharedPrefix && !input_file_format.has_session_topology() {
+                bail!(
+                    "input file format {:?} has no session rounds; the shared_prefix tag names \
+                     what a session's first round begins with",
+                    input_file_format.name(),
+                );
+            }
             if unique_tags.contains(&tag) {
                 bail!("input file tags list {:?} more than once", tag.name());
             }
@@ -155,6 +162,11 @@ mod tests {
         assert!(InputFileSchema::new(
             InputFileFormat::TextToImageIndependent,
             vec![TraceTag::Speculative],
+        )
+        .is_err());
+        assert!(InputFileSchema::new(
+            InputFileFormat::TextGenerationIndependent,
+            vec![TraceTag::SharedPrefix],
         )
         .is_err());
     }

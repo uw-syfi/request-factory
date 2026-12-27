@@ -60,7 +60,7 @@ pub fn load(path: &str) -> Result<SessionPlans> {
         });
         contents.push(row.input_ids);
     }
-    session::validate_from_line(&rows, 1)
+    session::validate_from_line(&rows, &[], 1)
         .and_then(|()| validate_prefixes(&rows))
         .with_context(|| format!("{path} is not a canonical session-tokens-v1 trace"))?;
     Ok(session::group(rows.into_iter().zip(contents).map(
@@ -77,6 +77,7 @@ pub fn load(path: &str) -> Result<SessionPlans> {
             slo: Default::default(),
             priority: Default::default(),
             speculative: Default::default(),
+            shared_prefix: None,
         },
     )))
 }

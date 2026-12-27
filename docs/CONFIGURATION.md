@@ -26,7 +26,7 @@ Launcher flags apply to every task: `--build-type {release,debug}` defaults to
 |---|---|---|
 | `input.trace` | required | CSV or JSONL workload path |
 | `input.format` | required | Executable values: `text-generation-session-execution-v2`, `text-generation-session-tokens-v1`, `text-generation-independent`, `multimodal-independent-v1` |
-| `input.tags` | `[]` | `slo` and/or `priority` column bundles for text CSV |
+| `input.tags` | `[]` | `slo` and/or `priority` column bundles for text CSV; `shared_prefix` for `text-generation-session-execution-v2` |
 | `corpus.text_file` | required for length-only text | Text used to construct synthetic token-ID prompts |
 | `corpus.tokenizer` | required for length-only text | `tokenizer.json`, model directory, or Hugging Face repository ID |
 | `corpus.token_pool_limit` | workload-derived | Positive cap on the token pool |
@@ -39,6 +39,30 @@ them because they do not contain media bytes: `image-to-text-independent`,
 `text-to-image-independent`, `text-to-video-independent`,
 `text-to-speech-independent`, `image-to-video-independent`, and
 `omni-generation-independent`.
+
+#### Sessions that begin alike: the `shared_prefix` tag
+
+Without a tag, round 0 of a `text-generation-session-execution-v2` session has
+`prefix_len` 0 and all of its prompt is the session's own text. The
+`shared_prefix` tag adds one column of that name, and round 0 may then begin with
+text that other sessions begin with too, such as common instructions:
+
+```csv
+request_id,session_id,round_idx,arrival_time_ms,prefix_len,input_len,output_len,tool_wait_after_ms,shared_prefix
+session_a_round_000000,a,0,0,6000,500,64,0,assistant
+session_a_round_000001,a,1,0,6564,200,64,0,
+session_b_round_000000,b,0,0,4000,800,64,0,assistant
+```
+
+The first `prefix_len` tokens of round 0 come from the stream of that name, the
+same for every session that names it, so two sessions share the shorter of their
+two lengths: here 4,000 tokens. The cell is blank on later rounds and on sessions
+that share nothing. A name on a later round, a name with `prefix_len` 0, and a
+round 0 with a prefix but no name are errors.
+
+`prefix_len` stays what the trace plans. The first session of a name finds
+nothing at a cold server, so the planned hit rate counts at least that prefix
+more than the server can report.
 
 #### `text-generation-session-tokens-v1`
 
